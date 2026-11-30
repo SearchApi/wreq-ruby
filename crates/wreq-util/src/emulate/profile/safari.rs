@@ -201,6 +201,13 @@ mod_generator!(
 );
 
 mod_generator!(
+    safari_ios_26_6_2,
+    safari26::build_emulation,
+    header_initializer_for_27,
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.2 Mobile/15E148 Safari/604.1"
+);
+
+mod_generator!(
     safari26_3,
     safari18_5::build_emulation,
     header_initializer_for_18,

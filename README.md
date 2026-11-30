@@ -94,6 +94,8 @@ Most browser device models share identical TLS and HTTP/2 configurations, differ
   Both use the same TLS and HTTP/2 settings as the corresponding desktop Firefox preset.
   Opera 116–140 provide desktop request-header presets for Windows, macOS, and Linux.
 
+  For iPhone Safari 26.6.2, use `Wreq::Profile::SafariIos26_6_2`.
+
   | **Browser** | **Versions** |
   | ----------- | ------------ |
   | **Chrome**  | `Chrome100`, `Chrome101`, `Chrome104`, `Chrome105`, `Chrome106`, `Chrome107`, `Chrome108`, `Chrome109`, `Chrome110`, `Chrome114`, `Chrome116`, `Chrome117`, `Chrome118`, `Chrome119`, `Chrome120`, `Chrome123`, `Chrome124`, `Chrome126`, `Chrome127`, `Chrome128`, `Chrome129`, `Chrome130`, `Chrome131`, `Chrome132`, `Chrome133`, `Chrome134`, `Chrome135`, `Chrome136`, `Chrome137`, `Chrome138`, `Chrome139`, `Chrome140`, `Chrome141`, `Chrome142`, `Chrome143`, `Chrome144`, `Chrome145`, `Chrome146`, `Chrome147`, `Chrome148`, `Chrome149`, `Chrome150`, `Chrome151`, `Chrome152`, `Chrome153`, `Chrome154`, `Chrome155`, `Chrome156`, `Chrome157`, `Chrome158` |
