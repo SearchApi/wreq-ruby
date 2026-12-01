@@ -190,11 +190,13 @@ define_enum!(
     Safari26_2 => ("safari_26.2", safari26_2::emulation),
     Safari26_3 => ("safari_26.3", safari26_3::emulation),
     Safari26_4 => ("safari_26.4", safari26_4::emulation),
+    Safari27_0_1 => ("safari_27.0.1", safari27_0_1::emulation),
     SafariIPad26 => ("safari_ipad_26", safari_ipad_26::emulation),
     SafariIpad26_2 => ("safari_ipad_26.2", safari_ipad_26_2::emulation),
     SafariIos26 => ("safari_ios_26", safari_ios_26::emulation),
     SafariIos26_2 => ("safari_ios_26.2", safari_ios_26_2::emulation),
     SafariIos26_6_2 => ("safari_ios_26.6.2", safari_ios_26_6_2::emulation),
+    SafariIos27_2 => ("safari_ios_27.2", safari_ios_27_2::emulation),
 
     // OkHttp versions
     OkHttp3_9 => ("okhttp_3.9", okhttp3_9::emulation),
