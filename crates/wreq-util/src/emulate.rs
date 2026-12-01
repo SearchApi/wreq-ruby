@@ -195,6 +195,7 @@ define_enum!(
     SafariIpad26_2 => ("safari_ipad_26.2", safari_ipad_26_2::emulation),
     SafariIos26 => ("safari_ios_26", safari_ios_26::emulation),
     SafariIos26_2 => ("safari_ios_26.2", safari_ios_26_2::emulation),
+    SafariIos26_6_2 => ("safari_ios_26.6.2", safari_ios_26_6_2::emulation),
     SafariIos27_2 => ("safari_ios_27.2", safari_ios_27_2::emulation),
 
     // OkHttp versions
