@@ -179,6 +179,7 @@ define_ruby_enum!(
     Safari26_2,
     Safari26_3,
     Safari26_4,
+    Safari27_0_1,
     SafariIos26,
     SafariIos26_2,
     SafariIos27_2,
