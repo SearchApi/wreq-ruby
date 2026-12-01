@@ -105,7 +105,7 @@ Most browser device models share identical TLS and HTTP/2 configurations, differ
 
   Opera 132–140 use the corresponding Chromium desktop TLS and HTTP/2 defaults with Opera-branded request headers.
 
-  For desktop Safari 27.0.1, use `Wreq::Profile::Safari27_0_1`.
+  For desktop Safari 27.0.1 and 27.2, use `Wreq::Profile::Safari27_0_1` and `Wreq::Profile::Safari27_2`, respectively.
 
   </details>
 
