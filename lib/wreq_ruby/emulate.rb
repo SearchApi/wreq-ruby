@@ -157,6 +157,7 @@ module Wreq
       Safari26_3 = nil
       Safari26_4 = nil
       Safari27_0_1 = nil
+      Safari27_2 = nil
       SafariIos26 = nil
       SafariIos26_2 = nil
       SafariIos26_6_2 = nil
