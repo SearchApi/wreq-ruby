@@ -714,39 +714,18 @@ chromium_profile!(
     ]
 );
 
-// Chrome 158 retains the Chrome 157 TLS and Accept presets.
+// Chrome 158 retains the Chrome 157 TLS, HTTP/2 and Accept presets.
 // https://chromium.googlesource.com/chromium/src/+/b8c2be851f62f6a394ec57955d7f31335d7cb6d4/components/embedder_support/user_agent_utils.cc
-pub(crate) mod v158 {
-    use super::*;
-
-    pub fn emulation(emulation: Emulation) -> wreq::Emulation {
-        #[rustfmt::skip]
-        let headers = platform_headers!(
-            emulation,
-            header::Preset::Jxl,
-            r#""Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158""#,
-            [
-                (MacOS, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
-                (Linux, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
-                (Android, "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"),
-                (Windows, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
-                (IOS, "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/158.0.8127.35 Mobile/15E148 Safari/604.1")
-            ]
-        );
-        if !emulation.http2 || emulation.platform.is_mobile() {
-            return v154::build_emulation(emulation.http2, headers);
-        }
-
-        let mut http2 = http2::Preset::NoPush.build();
-        http2.max_send_data_frame_size = Some(16_375);
-        http2.max_send_header_frame_size = Some(16_374);
-
-        // Keep requests with the new limits out of pools using the shared preset.
-        build_standard_emulation(
-            "v158",
-            tls::Preset::SortedTrustAnchorIds.build(),
-            Some(http2),
-            headers,
-        )
-    }
-}
+chromium_profile!(
+    v158,
+    transport: v154::build_emulation,
+    headers: header::Preset::Jxl,
+    brands: r#""Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158""#,
+    [
+        (MacOS, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
+        (Linux, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
+        (Android, "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"),
+        (Windows, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
+        (IOS, "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/158.0.8127.35 Mobile/15E148 Safari/604.1")
+    ]
+);
