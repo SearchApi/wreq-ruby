@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use wreq::http2::{
     HeadersDependency, HeadersPriority, Http2Options, PseudoId, PseudoOrder, SettingId,
     SettingsOrder,
@@ -49,7 +51,9 @@ impl Preset {
                         SettingId::NoRfc7540Priorities,
                     ])
                     .build(),
-            );
+            )
+            .preface_ping(Duration::from_secs(10))
+            .preface_ping_timeout(Duration::from_secs(10));
 
         if let Some(enable_push) = enable_push {
             builder = builder.enable_push(enable_push);
