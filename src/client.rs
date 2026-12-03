@@ -1,10 +1,11 @@
 mod body;
+mod ca;
 mod param;
 mod query;
 mod req;
 pub mod resp;
 
-use std::{net::IpAddr, time::Duration};
+use std::{net::IpAddr, path::PathBuf, time::Duration};
 
 use ::serde::Deserialize;
 use magnus::{Module, Object, RModule, Ruby, TryConvert, Value, function, method, typed_data::Obj};
@@ -96,6 +97,16 @@ struct Builder {
     verify: Option<bool>,
     /// Whether to retain peer certificate data on responses.
     tls_info: Option<bool>,
+    /// Path to a PEM CA bundle that replaces the default trust store.
+    #[serde(default)]
+    ca_file: NativeOption<PathBuf>,
+    /// Raw PEM certificate content that replaces the default trust store.
+    ca_pem: Option<String>,
+    /// Path to a PEM CA bundle added to the TLS backend's default certificate paths.
+    #[serde(default)]
+    additional_ca_file: NativeOption<PathBuf>,
+    /// Raw PEM certificate content added to the TLS backend's default certificate paths.
+    additional_ca_pem: Option<String>,
 
     // ========= Network options =========
     /// Whether to disable the proxy for the client.
@@ -131,8 +142,8 @@ impl Builder {
     /// # Errors
     ///
     /// Returns `ArgumentError` for unknown, duplicate, conflicting,
-    /// ineffective, or platform-specific options. Known values retain their
-    /// Ruby conversion error class and include the option name.
+    /// ineffective, or platform-specific options. Ordinary conversion errors
+    /// retain their Ruby class and include the option name.
     fn from_options(options: Options<'_>) -> Result<Self, magnus::Error> {
         let options = options.validate_keys::<Self>()?;
         let mut builder = options
@@ -152,6 +163,18 @@ impl Builder {
                 (stringify!(proxy), options.is_non_nil(stringify!(proxy))),
                 (stringify!(no_proxy), builder.no_proxy == Some(true)),
             ])
+            .reject_conflicts([
+                (stringify!(ca_file), options.is_non_nil(stringify!(ca_file))),
+                (stringify!(ca_pem), builder.ca_pem.is_some()),
+                (
+                    stringify!(additional_ca_file),
+                    options.is_non_nil(stringify!(additional_ca_file)),
+                ),
+                (
+                    stringify!(additional_ca_pem),
+                    builder.additional_ca_pem.is_some(),
+                ),
+            ])
             .require_when_present(
                 stringify!(max_redirects),
                 builder.max_redirects.is_some(),
@@ -160,6 +183,8 @@ impl Builder {
             )
             .finish()?;
 
+        extract_native_option!(options, builder, ca_file);
+        extract_native_option!(options, builder, additional_ca_file);
         extract_native_option!(
             options,
             builder,
@@ -213,14 +238,16 @@ impl Client {
     /// # Errors
     ///
     /// Returns `Wreq::ForkError` if the cookie provider belongs to a parent
-    /// process. Native build failures are mapped only after the GVL has been
-    /// reacquired.
+    /// process or `ArgumentError` if a CA file cannot be read. Native build
+    /// failures are mapped only after the GVL has been reacquired.
     fn build(ruby: &Ruby, mut params: Builder) -> Result<wreq::Client, magnus::Error> {
         let mut cookie_provider = params
             .cookie_provider
             .take()
             .map(|jar| jar.clone_store(ruby))
             .transpose()?;
+
+        let ca_bundle = params.take_ca_bundle(ruby)?;
         let result = gvl::nogvl(|| {
             let mut builder = wreq::Client::builder();
 
@@ -350,6 +377,10 @@ impl Client {
             // TLS options.
             apply_option!(set_if_some, builder, params.verify, tls_cert_verification);
             apply_option!(set_if_some, builder, params.tls_info, tls_info);
+
+            if let Some(bundle) = ca_bundle {
+                builder = builder.tls_cert_store(bundle.into_cert_store()?);
+            }
 
             // Network options.
             apply_option!(set_if_some, builder, params.proxy, proxy);
