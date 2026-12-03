@@ -24,6 +24,8 @@ impl Preset {
         let mut builder = Http2Options::builder()
             .initial_window_size(6_291_456)
             .initial_connection_window_size(15_728_640)
+            .max_send_data_frame_size(16_375)
+            .max_send_header_frame_size(16_374)
             .max_header_list_size(262_144)
             .header_table_size(65_536)
             .max_concurrent_streams(max_concurrent_streams)
