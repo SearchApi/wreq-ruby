@@ -54,6 +54,7 @@ impl Preset {
                     ])
                     .build(),
             )
+            .one_frame_per_write(true)
             .preface_ping(Duration::from_secs(10))
             .preface_ping_timeout(Duration::from_secs(10));
 
