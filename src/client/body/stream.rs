@@ -8,24 +8,21 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
+use futures_util::Stream;
 use magnus::{Error, Integer, RString, Ruby, Value, scan_args::scan_args};
-use tokio::sync::{Mutex, Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::{
     arch::ProcessLocal,
     error::{
         argument_error, body_sender_borrow_error, body_sender_borrow_mut_error,
-        body_sender_send_error, closed_body_sender_error, memory_error, type_error, wreq_error,
+        body_sender_send_error, closed_body_sender_error, memory_error, type_error,
     },
     rt,
 };
 
 /// Number of chunks buffered when Ruby omits the channel capacity.
 const DEFAULT_CHANNEL_CAPACITY: usize = 8;
-
-/// A receiver for streaming HTTP response bodies.
-pub struct BodyReceiver(Mutex<Pin<Box<dyn Stream<Item = wreq::Result<Bytes>> + Send>>>);
 
 /// A bounded producer for a single streaming HTTP request body.
 ///
@@ -51,28 +48,6 @@ impl InnerBodySender {
             Some(tx) => tx.is_closed(),
             None => true,
         }
-    }
-}
-
-// ===== impl BodyReceiver =====
-
-impl BodyReceiver {
-    /// Create a new [`BodyReceiver`] instance.
-    #[inline]
-    pub fn new(stream: impl Stream<Item = wreq::Result<Bytes>> + Send + 'static) -> BodyReceiver {
-        BodyReceiver(Mutex::new(Box::pin(stream)))
-    }
-
-    /// Read the next body chunk, converting stream errors into Ruby errors.
-    pub fn next(&self, ruby: &Ruby) -> Result<Option<Bytes>, Error> {
-        rt::block_on(ruby, async {
-            match self.0.lock().await.as_mut().next().await {
-                Some(Ok(data)) => Ok(Some(data)),
-                Some(Err(err)) => Err(err),
-                None => Ok(None),
-            }
-        })?
-        .map_err(|err| wreq_error(ruby, err))
     }
 }
 

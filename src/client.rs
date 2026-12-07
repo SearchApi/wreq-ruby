@@ -1,4 +1,4 @@
-mod body;
+pub(crate) mod body;
 mod ca;
 mod param;
 mod query;
@@ -7,8 +7,9 @@ pub mod resp;
 
 use std::{net::IpAddr, path::PathBuf, time::Duration};
 
-use ::serde::Deserialize;
-use magnus::{Module, Object, RModule, Ruby, TryConvert, Value, function, method, typed_data::Obj};
+use derive_deftly::Deftly;
+use educe::Educe;
+use magnus::{Module, Object, RHash, RModule, Ruby, Value, function, method, typed_data::Obj};
 use wreq::Proxy;
 
 use crate::{
@@ -17,28 +18,26 @@ use crate::{
     cookie::Jar,
     emulate::Emulation,
     error::wreq_error,
-    extractor::Extractor,
     gvl,
     header::{Headers, OrigHeaders, UserAgent},
     http::Method,
-    options::{NativeOption, Options},
+    options::{Validator, derive_deftly_template_RubyOptions, parse_optional_hash_args},
+    rt::RuntimeHandle,
 };
 
 /// A builder for `Client`.
-#[derive(Default, Deserialize)]
+#[derive(Educe, Deftly)]
+#[educe(Default)]
+#[derive_deftly(RubyOptions)]
 struct Builder {
-    // The emulation option for the client.
-    #[serde(default)]
-    emulation: NativeOption<Emulation>,
+    /// The emulation option for the client.
+    emulation: Option<Emulation>,
     /// The user agent to use for the client.
-    #[serde(default)]
-    user_agent: NativeOption<UserAgent>,
+    user_agent: Option<UserAgent>,
     /// The headers to use for the client.
-    #[serde(default)]
-    headers: NativeOption<Headers>,
+    headers: Option<Headers>,
     /// The original headers to use for the client.
-    #[serde(default)]
-    orig_headers: NativeOption<OrigHeaders>,
+    orig_headers: Option<OrigHeaders>,
     /// Whether to use referer.
     referer: Option<bool>,
     /// Whether to allow redirects.
@@ -50,8 +49,7 @@ struct Builder {
     /// Whether to use cookie store.
     cookie_store: Option<bool>,
     /// Whether to use cookie store provider.
-    #[serde(default)]
-    cookie_provider: NativeOption<Obj<Jar>>,
+    cookie_provider: Option<Obj<Jar>>,
 
     // ========= Timeout options =========
     /// The timeout to use for the client. (in seconds)
@@ -69,6 +67,7 @@ struct Builder {
     /// Set the number of retries for TCP keepalive.
     tcp_keepalive_retries: Option<u32>,
     /// Set an optional user timeout for TCP sockets. (in seconds)
+    #[deftly(option(supported = "SUPPORTS_TCP_USER_TIMEOUT"))]
     #[allow(dead_code)]
     tcp_user_timeout: Option<u64>,
     /// Set that all sockets have `NO_DELAY` set.
@@ -98,13 +97,11 @@ struct Builder {
     /// Whether to retain peer certificate data on responses.
     tls_info: Option<bool>,
     /// Path to a PEM CA bundle that replaces the default trust store.
-    #[serde(default)]
-    ca_file: NativeOption<PathBuf>,
+    ca_file: Option<PathBuf>,
     /// Raw PEM certificate content that replaces the default trust store.
     ca_pem: Option<String>,
     /// Path to a PEM CA bundle added to the TLS backend's default certificate paths.
-    #[serde(default)]
-    additional_ca_file: NativeOption<PathBuf>,
+    additional_ca_file: Option<PathBuf>,
     /// Raw PEM certificate content added to the TLS backend's default certificate paths.
     additional_ca_pem: Option<String>,
 
@@ -112,11 +109,11 @@ struct Builder {
     /// Whether to disable the proxy for the client.
     no_proxy: Option<bool>,
     /// The proxy to use for the client.
-    #[serde(default)]
-    proxy: NativeOption<Proxy>,
+    proxy: Option<Proxy>,
     /// Bind to a local IP Address.
     local_address: Option<IpAddr>,
     /// Bind to an interface by `SO_BINDTODEVICE`.
+    #[deftly(option(supported = "SUPPORTS_INTERFACE"))]
     #[allow(dead_code)]
     interface: Option<String>,
 
@@ -132,7 +129,10 @@ struct Builder {
 }
 
 #[magnus::wrap(class = "Wreq::Client", free_immediately, size)]
-pub struct Client(ProcessLocal<wreq::Client>);
+pub struct Client {
+    inner: ProcessLocal<wreq::Client>,
+    runtime: RuntimeHandle,
+}
 
 // ===== impl Builder =====
 
@@ -144,62 +144,45 @@ impl Builder {
     /// Returns `ArgumentError` for unknown, duplicate, conflicting,
     /// ineffective, or platform-specific options. Ordinary conversion errors
     /// retain their Ruby class and include the option name.
-    fn from_options(options: Options<'_>) -> Result<Self, magnus::Error> {
-        let options = options.validate_keys::<Self>()?;
-        let mut builder = options
-            .validator()
-            .reject_unsupported(stringify!(tcp_user_timeout), SUPPORTS_TCP_USER_TIMEOUT)
-            .reject_unsupported(stringify!(interface), SUPPORTS_INTERFACE)
-            .finish()?
-            .deserialize::<Self>()?;
-
-        options
-            .validator()
-            .reject_conflicts([
-                (stringify!(http1_only), builder.http1_only == Some(true)),
-                (stringify!(http2_only), builder.http2_only == Some(true)),
-            ])
-            .reject_conflicts([
-                (stringify!(proxy), options.is_non_nil(stringify!(proxy))),
-                (stringify!(no_proxy), builder.no_proxy == Some(true)),
-            ])
-            .reject_conflicts([
-                (stringify!(ca_file), options.is_non_nil(stringify!(ca_file))),
-                (stringify!(ca_pem), builder.ca_pem.is_some()),
-                (
-                    stringify!(additional_ca_file),
-                    options.is_non_nil(stringify!(additional_ca_file)),
-                ),
-                (
-                    stringify!(additional_ca_pem),
-                    builder.additional_ca_pem.is_some(),
-                ),
-            ])
-            .require_when_present(
-                stringify!(max_redirects),
-                builder.max_redirects.is_some(),
-                builder.allow_redirects == Some(true),
-                ":allow_redirects to be true",
-            )
-            .finish()?;
-
-        extract_native_option!(options, builder, ca_file);
-        extract_native_option!(options, builder, additional_ca_file);
-        extract_native_option!(
-            options,
-            builder,
-            emulation,
-            Obj<Emulation> => |value| (*value).clone()
-        );
-        extract_native_option!(options, builder, user_agent);
-        extract_native_option!(options, builder, headers);
-        extract_native_option!(options, builder, orig_headers);
-        extract_native_option!(options, builder, cookie_provider);
-        builder
-            .proxy
-            .set(Extractor::<Proxy>::try_convert(options.as_value())?.into_inner());
-
-        Ok(builder)
+    fn from_hash(ruby: &Ruby, hash: RHash) -> Result<Self, magnus::Error> {
+        Self::parse_ruby_hash(
+            ruby,
+            hash,
+            |raw| {
+                Validator::new(ruby)
+                    .reject_conflicts([
+                        (stringify!(http1_only), raw.is_true_http1_only()),
+                        (stringify!(http2_only), raw.is_true_http2_only()),
+                    ])
+                    .reject_conflicts([
+                        (stringify!(proxy), raw.is_non_nil_proxy()),
+                        (stringify!(no_proxy), raw.is_true_no_proxy()),
+                    ])
+                    .reject_conflicts([
+                        (stringify!(ca_file), raw.is_non_nil_ca_file()),
+                        (stringify!(ca_pem), raw.is_non_nil_ca_pem()),
+                        (
+                            stringify!(additional_ca_file),
+                            raw.is_non_nil_additional_ca_file(),
+                        ),
+                        (
+                            stringify!(additional_ca_pem),
+                            raw.is_non_nil_additional_ca_pem(),
+                        ),
+                    ])
+                    .finish()
+            },
+            |builder| {
+                Validator::new(ruby)
+                    .require_when_present(
+                        stringify!(max_redirects),
+                        builder.max_redirects.is_some(),
+                        builder.allow_redirects == Some(true),
+                        ":allow_redirects to be true",
+                    )
+                    .finish()
+            },
+        )
     }
 }
 
@@ -210,17 +193,19 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns Ruby configuration errors from [`Builder::from_options`] or the
+    /// Returns Ruby configuration errors from [`Builder::from_hash`] or the
     /// native fallible client builder. An inherited cookie provider returns
     /// `Wreq::ForkError`, and extra positional arguments return `ArgumentError`.
     pub fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, magnus::Error> {
-        Options::from_args(ruby, args, "client")?
-            .map(Builder::from_options)
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .and_then(|params| Self::build(ruby, params))
-            .map(ProcessLocal::new)
-            .map(Self)
+        let params = parse_optional_hash_args(ruby, args, "client")?
+            .map(|hash| Builder::from_hash(ruby, hash))
+            .transpose()?
+            .unwrap_or_default();
+        let client = Self::build(ruby, params)?;
+        Ok(Self {
+            inner: ProcessLocal::new(client),
+            runtime: RuntimeHandle::Default,
+        })
     }
 
     /// Build the default client through the same fallible path as `new`.
@@ -420,7 +405,7 @@ impl Client {
     /// Returns `Wreq::ForkError` when the client was inherited from a parent
     /// process.
     fn native_client(&self, ruby: &Ruby) -> Result<wreq::Client, magnus::Error> {
-        self.0.get(ruby).cloned()
+        self.inner.get(ruby).cloned()
     }
 }
 
@@ -435,7 +420,7 @@ impl Client {
     ) -> Result<Response, magnus::Error> {
         let ((method, url), request) = extract_request!(ruby, args, (Obj<Method>, String));
         let client = Self::default_client(ruby)?;
-        execute_request(ruby, client, *method, url, request)
+        execute_request(ruby, RuntimeHandle::Default, client, *method, url, request)
     }
 
     /// Send a request with `method` through a newly built default client.
@@ -449,14 +434,21 @@ impl Client {
     ) -> Result<Response, magnus::Error> {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         let client = Self::default_client(ruby)?;
-        execute_request(ruby, client, method, url, request)
+        execute_request(ruby, RuntimeHandle::Default, client, method, url, request)
     }
 
     /// Send a HTTP request.
     #[inline]
     pub fn request(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
         let ((method, url), request) = extract_request!(ruby, args, (Obj<Method>, String));
-        execute_request(ruby, rb_self.native_client(ruby)?, *method, url, request)
+        execute_request(
+            ruby,
+            rb_self.runtime.clone(),
+            rb_self.native_client(ruby)?,
+            *method,
+            url,
+            request,
+        )
     }
 
     /// Send a GET request.
@@ -465,6 +457,7 @@ impl Client {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         execute_request(
             ruby,
+            rb_self.runtime.clone(),
             rb_self.native_client(ruby)?,
             Method::GET,
             url,
@@ -478,6 +471,7 @@ impl Client {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         execute_request(
             ruby,
+            rb_self.runtime.clone(),
             rb_self.native_client(ruby)?,
             Method::POST,
             url,
@@ -491,6 +485,7 @@ impl Client {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         execute_request(
             ruby,
+            rb_self.runtime.clone(),
             rb_self.native_client(ruby)?,
             Method::PUT,
             url,
@@ -504,6 +499,7 @@ impl Client {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         execute_request(
             ruby,
+            rb_self.runtime.clone(),
             rb_self.native_client(ruby)?,
             Method::DELETE,
             url,
@@ -517,6 +513,7 @@ impl Client {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         execute_request(
             ruby,
+            rb_self.runtime.clone(),
             rb_self.native_client(ruby)?,
             Method::HEAD,
             url,
@@ -530,6 +527,7 @@ impl Client {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         execute_request(
             ruby,
+            rb_self.runtime.clone(),
             rb_self.native_client(ruby)?,
             Method::OPTIONS,
             url,
@@ -543,6 +541,7 @@ impl Client {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         execute_request(
             ruby,
+            rb_self.runtime.clone(),
             rb_self.native_client(ruby)?,
             Method::TRACE,
             url,
@@ -556,6 +555,7 @@ impl Client {
         let ((url,), request) = extract_request!(ruby, args, (String,));
         execute_request(
             ruby,
+            rb_self.runtime.clone(),
             rb_self.native_client(ruby)?,
             Method::PATCH,
             url,

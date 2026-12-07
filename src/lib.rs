@@ -8,7 +8,6 @@ mod client;
 mod cookie;
 mod emulate;
 mod error;
-mod extractor;
 mod gvl;
 mod header;
 mod http;

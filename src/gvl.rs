@@ -1,68 +1,74 @@
-//! Allow usage of unsafe code for FFI with Ruby's GVL functions.
-#![allow(unsafe_code)]
+//! FFI helpers for releasing Ruby's GVL with interrupt cancellation support.
 
-use std::{ffi::c_void, mem::MaybeUninit, ptr::null_mut};
+use std::{
+    ffi::c_void,
+    mem::MaybeUninit,
+    ptr::null_mut,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use rb_sys::rb_thread_call_without_gvl;
-use tokio::sync::watch;
+use tokio::sync::Notify;
 
-/// Container for safely passing closure and result through C callback.
+/// Container for safely passing a closure and its result through a C callback.
 struct Args<F, R> {
     func: Option<F>,
     result: MaybeUninit<R>,
 }
 
-/// Cancellation flag for thread interruption support.
-#[derive(Clone)]
+/// Stack-allocated cancellation flag shared between a no-GVL callback and Ruby's UBF.
+///
+/// No heap allocation is required per no-GVL call: `nogvl_cancellable` keeps the
+/// flag on the calling thread's stack for the entire duration of
+/// `rb_thread_call_without_gvl` and only exposes shared `&CancelFlag` references
+/// to both the callback and Ruby's unblock function.
 pub struct CancelFlag {
-    rx: watch::Receiver<bool>,
-}
-
-struct CancelSender {
-    tx: watch::Sender<bool>,
-}
-
-impl CancelSender {
-    fn new() -> (Self, CancelFlag) {
-        let (tx, rx) = watch::channel(false);
-        (Self { tx }, CancelFlag { rx })
-    }
-
-    fn cancel(&self) {
-        let _ = self.tx.send(true);
-    }
+    cancelled: AtomicBool,
+    notify: Notify,
 }
 
 impl CancelFlag {
+    /// Create an unsignaled cancellation flag.
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+
+    /// Signal cancellation from Ruby's unblock function without calling Ruby APIs.
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        // `notify_one` stores a permit when no waiter is registered yet, so a
+        // signal arriving before `notified().await` cannot be missed.
+        self.notify.notify_one();
+    }
+
     /// Wait until cancellation is signaled (zero-latency, no polling).
     pub async fn cancelled(&self) {
-        let mut rx = self.rx.clone();
-        if *rx.borrow_and_update() {
-            return;
-        }
-        loop {
-            if rx.changed().await.is_err() {
-                return;
-            }
-            if *rx.borrow() {
-                return;
-            }
+        while !self.cancelled.load(Ordering::Acquire) {
+            self.notify.notified().await;
         }
     }
 }
 
-struct UnblockData {
-    sender: CancelSender,
-}
-
+/// Trampoline invoked by `rb_thread_call_without_gvl` for [`nogvl`].
+///
+/// # Safety
+///
+/// `arg` must be a valid, uniquely accessible pointer to an initialized
+/// `Args<F, R>` that remains alive until this callback returns. `func` must not
+/// call Ruby APIs or unwind across the C ABI boundary.
+#[allow(unsafe_code)]
 unsafe extern "C" fn call_without_gvl<F, R>(arg: *mut c_void) -> *mut c_void
 where
     F: FnOnce() -> R,
     R: Sized,
 {
-    let args = unsafe { &mut *(arg as *mut Args<F, R>) };
+    // SAFETY: `nogvl` passes `&raw mut args` on the calling thread's stack and
+    // does not access `args` again until `rb_thread_call_without_gvl` returns.
+    let args = unsafe { &mut *arg.cast::<Args<F, R>>() };
 
-    // Take closure from Option to transfer ownership.
     if let Some(func) = args.func.take() {
         args.result.write(func());
     }
@@ -70,10 +76,20 @@ where
     null_mut()
 }
 
+/// Ruby unblock function (UBF) invoked from another thread to cancel an in-flight wait.
+///
+/// # Safety
+///
+/// When non-null, `arg` must point to a valid [`CancelFlag`] that remains alive
+/// for the entire duration of `rb_thread_call_without_gvl` and is only accessed
+/// via shared references.
+#[allow(unsafe_code)]
 unsafe extern "C" fn unblock_func(arg: *mut c_void) {
     if !arg.is_null() {
-        let data = unsafe { &*(arg as *const UnblockData) };
-        data.sender.cancel();
+        // SAFETY: `nogvl_cancellable` passes `&raw const flag` from a stack slot
+        // that outlives `rb_thread_call_without_gvl`, and `CancelFlag` is `Sync`.
+        let flag = unsafe { &*arg.cast::<CancelFlag>() };
+        flag.cancel();
     }
 }
 
@@ -88,14 +104,18 @@ where
     F: FnOnce() -> R,
     R: Sized,
 {
-    // Create stable wrapper to keep data valid during callback.
     let mut args = Args {
         func: Some(func),
         result: MaybeUninit::uninit(),
     };
 
-    let arg_ptr = &mut args as *mut _ as *mut c_void;
+    let arg_ptr = (&raw mut args).cast::<c_void>();
 
+    #[allow(unsafe_code)]
+    // SAFETY: Called on a Ruby thread holding the GVL without nested `nogvl`.
+    // `args` remains pinned at its stack address until `rb_thread_call_without_gvl`
+    // returns. If Ruby raises a pre-call interrupt it longjmps before returning;
+    // otherwise `call_without_gvl` ran exactly once and initialized `args.result`.
     unsafe {
         rb_thread_call_without_gvl(Some(call_without_gvl::<F, R>), arg_ptr, None, null_mut());
         args.result.assume_init()
@@ -110,44 +130,61 @@ where
 /// This results in all Ruby threads being suspended indefinitely.
 pub fn nogvl_cancellable<F, R>(func: F) -> R
 where
-    F: FnOnce(CancelFlag) -> R,
+    F: FnOnce(&CancelFlag) -> R,
     R: Sized,
 {
-    let (sender, flag) = CancelSender::new();
-    let unblock_data = UnblockData { sender };
+    let flag = CancelFlag::new();
 
-    struct Wrapper<F, R> {
+    struct Wrapper<'a, F, R> {
         func: Option<F>,
-        flag: CancelFlag,
+        flag: &'a CancelFlag,
         result: MaybeUninit<R>,
     }
 
     let mut wrapper = Wrapper {
         func: Some(func),
-        flag,
+        flag: &flag,
         result: MaybeUninit::uninit(),
     };
 
+    /// Trampoline invoked by `rb_thread_call_without_gvl` for [`nogvl_cancellable`].
+    ///
+    /// # Safety
+    ///
+    /// `arg` must be a valid, uniquely accessible pointer to `Wrapper<F, R>`
+    /// whose `flag` reference remains alive until this callback returns. `func`
+    /// must not call Ruby APIs or unwind across the C ABI boundary.
+    #[allow(unsafe_code)]
     unsafe extern "C" fn call_with_flag<F, R>(arg: *mut c_void) -> *mut c_void
     where
-        F: FnOnce(CancelFlag) -> R,
+        F: FnOnce(&CancelFlag) -> R,
     {
-        let wrapper = unsafe { &mut *(arg as *mut Wrapper<F, R>) };
+        // SAFETY: `nogvl_cancellable` passes `&raw mut wrapper` on the calling
+        // thread's stack and does not touch `wrapper` until the FFI call returns.
+        let wrapper = unsafe { &mut *arg.cast::<Wrapper<'_, F, R>>() };
         if let Some(func) = wrapper.func.take() {
-            wrapper.result.write(func(wrapper.flag.clone()));
+            wrapper.result.write(func(wrapper.flag));
         }
         null_mut()
     }
 
-    let wrapper_ptr = &mut wrapper as *mut _ as *mut c_void;
-    let unblock_data_ptr = &unblock_data as *const _ as *mut c_void;
+    let wrapper_ptr = (&raw mut wrapper).cast::<c_void>();
+    let flag_ptr = (&raw const flag).cast_mut().cast::<c_void>();
 
+    #[allow(unsafe_code)]
+    // SAFETY: Called on a Ruby thread holding the GVL without nested `nogvl`.
+    // Both `flag` and `wrapper` stay at fixed stack addresses for the full call,
+    // and Ruby clears the UBF before `rb_thread_call_without_gvl` returns so
+    // `unblock_func` cannot dereference `flag_ptr` afterward. `flag` is only ever
+    // accessed via shared `&CancelFlag` references (`CancelFlag: Sync`). If
+    // `rb_thread_call_without_gvl` returns normally, `call_with_flag` initialized
+    // `wrapper.result`.
     unsafe {
         rb_thread_call_without_gvl(
             Some(call_with_flag::<F, R>),
             wrapper_ptr,
             Some(unblock_func),
-            unblock_data_ptr,
+            flag_ptr,
         );
         wrapper.result.assume_init()
     }

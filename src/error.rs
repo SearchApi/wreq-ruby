@@ -187,6 +187,14 @@ pub fn json_serialization_error(ruby: &Ruby, err: MagnusError) -> MagnusError {
     )
 }
 
+/// Build a `Wreq::DecodingError` for response body decoding failures.
+pub fn decoding_error(ruby: &Ruby, err: impl std::fmt::Display) -> MagnusError {
+    MagnusError::new(
+        ruby.get_inner(&DECODING_ERROR),
+        format!("error decoding response body: {err}"),
+    )
+}
+
 /// Add the option name to ordinary conversion errors using [`contextualize_magnus_error`].
 pub fn option_value_error(option: &str, err: MagnusError) -> MagnusError {
     contextualize_magnus_error(err, format_args!("invalid value for :{option}"))
