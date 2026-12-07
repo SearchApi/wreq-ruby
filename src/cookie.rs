@@ -271,7 +271,7 @@ impl TryConvert for Cookies {
         let ruby = Ruby::get_with(value);
         // try extract uncompressed cookies
         if let Some(rhash) = RHash::from_value(value) {
-            let mut cookies = Vec::new();
+            let mut cookies = Vec::with_capacity(rhash.len());
             rhash.foreach(|name: RString, value: RString| {
                 let cookie = format!("{name}={value}");
                 let header_value = HeaderValue::from_maybe_shared(Bytes::from(cookie))
