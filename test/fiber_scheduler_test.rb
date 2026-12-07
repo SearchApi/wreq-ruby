@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "rbconfig"
 require "socket"
 require "timeout"
 
@@ -442,7 +443,457 @@ class FiberSchedulerTest < Minitest::Test
     end
   end
 
+  def test_unblock_unwind_still_drains_remaining_ready_followers
+    follower_count = 4
+    scheduler_class = Class.new(SelectScheduler) do
+      attr_reader :raised_once
+
+      def initialize
+        super
+        @raised_once = false
+        @delay_next_wake = true
+      end
+
+      def io_wait(io, events, timeout)
+        result = super
+        # Give all follower tasks time to enqueue into the same ready_buf batch.
+        if @delay_next_wake
+          @delay_next_wake = false
+          sleep 0.06
+        end
+        result
+      end
+
+      def unblock(blocker, fiber)
+        super
+        unless @raised_once
+          @raised_once = true
+          raise StopFiber, "cancelled during unblock"
+        end
+      end
+    end
+
+    with_hanging_server do |hang_url, accepted, closed|
+      with_delayed_server(follower_count, 0.01) do |delay_base_url|
+        client = Wreq::Client.new(no_proxy: true, timeout: 5)
+        leader_error = nil
+        follower_results = {}
+        scheduler = scheduler_class.new
+
+        Timeout.timeout(5) do
+          Fiber.set_scheduler(scheduler)
+          begin
+            Fiber.schedule do
+              client.get(hang_url)
+            rescue StopFiber => error
+              leader_error = error
+            end
+
+            follower_count.times do |idx|
+              Fiber.schedule do
+                follower_results[idx] = client.get("#{delay_base_url}#{idx}").text
+              end
+            end
+
+            # Ensure the hanging request actually opened before responses arrive.
+            Fiber.schedule { sleep 0.005 while accepted.empty? }
+          ensure
+            Fiber.set_scheduler(nil)
+          end
+        end
+
+        assert scheduler.raised_once
+        assert_instance_of StopFiber, leader_error
+        assert_equal "cancelled during unblock", leader_error.message
+        assert_equal :closed, Timeout.timeout(3) { closed.pop }
+        expected = follower_count.times.each_with_object({}) { |i, h| h[i] = "worker-#{i}" }
+        assert_equal expected, follower_results,
+          "All remaining completed followers in ready_buf must still be unblocked"
+      end
+    end
+  end
+
+  def test_cancelling_promoted_follower_hands_off_to_next_follower
+    scheduler_class = Class.new(SelectScheduler) do
+      attr_accessor :intercept_promotion
+      attr_reader :promoted_fiber
+
+      def unblock(blocker, fiber)
+        if @intercept_promotion && @promoted_fiber.nil?
+          @promoted_fiber = fiber
+          @intercept_promotion = false
+          @blocked.delete(fiber)
+          # Cancel the promoted follower before it ever resumes to assume leadership.
+          fiber_interrupt(fiber, StopFiber.new("promoted cancelled"))
+          return
+        end
+        super
+      end
+    end
+
+    with_gated_server(3) do |base_url, accepted, gates|
+      client = Wreq::Client.new(no_proxy: true, timeout: 5)
+      results = {}
+      errors = {}
+      scheduler = scheduler_class.new
+
+      Timeout.timeout(5) do
+        Fiber.set_scheduler(scheduler)
+        begin
+          3.times do |idx|
+            Fiber.schedule do
+              results[idx] = client.get("#{base_url}#{idx}").text
+            rescue StopFiber => error
+              errors[idx] = error.message
+            end
+          end
+
+          Fiber.schedule do
+            sleep 0.005 while accepted.size < 3
+            # Release Leader (0) first so its disarm promotes either follower 1 or 2.
+            scheduler.intercept_promotion = true
+            gates[0] << true
+            sleep 0.005 while scheduler.promoted_fiber.nil?
+            # Release both follower sockets; whichever survived must complete.
+            gates[1] << true
+            gates[2] << true
+          end
+        ensure
+          Fiber.set_scheduler(nil)
+        end
+      end
+
+      assert_equal "worker-0", results[0]
+      assert_equal 1, errors.size, "Expected exactly the promoted follower to be cancelled"
+      assert_equal ["promoted cancelled"], errors.values
+      survivor = ([1, 2] - errors.keys).first
+      assert_equal "worker-#{survivor}", results[survivor],
+        "Cancelling a promoted follower must hand leadership off to the remaining follower"
+    end
+  end
+
+  def test_throw_jump_tag_preserves_payload_while_handing_off_leadership
+    scheduler_class = Class.new(SelectScheduler) do
+      attr_accessor :throw_on_leader_wake
+
+      def io_wait(io, events, timeout)
+        super
+        if @throw_on_leader_wake
+          @throw_on_leader_wake = false
+          throw :bail_out, :preserved_payload
+        end
+      end
+
+      def unblock(blocker, fiber)
+        # Internally raise/rescue during handoff to ensure rb_ensure shields ec->errinfo.
+        begin
+          raise "internal noise"
+        rescue
+          nil
+        end
+        super
+      end
+    end
+
+    with_gated_server(2) do |base_url, accepted, gates|
+      client = Wreq::Client.new(no_proxy: true, timeout: 5)
+      caught_tag = nil
+      follower_body = nil
+      scheduler = scheduler_class.new
+
+      Timeout.timeout(5) do
+        Fiber.set_scheduler(scheduler)
+        begin
+          Fiber.schedule do
+            caught_tag = catch(:bail_out) do
+              client.get("#{base_url}0").text
+            end
+          end
+
+          Fiber.schedule do
+            follower_body = client.get("#{base_url}1").text
+          end
+
+          Fiber.schedule do
+            sleep 0.005 while accepted.size < 2
+            scheduler.throw_on_leader_wake = true
+            gates[1] << true
+          end
+        ensure
+          Fiber.set_scheduler(nil)
+        end
+      end
+
+      assert_equal :preserved_payload, caught_tag
+      assert_equal "worker-1", follower_body
+    end
+  end
+
+  def test_multiple_threads_run_independent_schedulers_and_clean_up_on_gc
+    thread_count = 4
+    fibers_per_thread = 4
+
+    with_delayed_server(thread_count * fibers_per_thread, 0.04) do |base_url|
+      client = Wreq::Client.new(no_proxy: true, timeout: 5)
+
+      threads = thread_count.times.map do |tid|
+        Thread.new do
+          local = {}
+          fd_count = nil
+          run_with_scheduler do |scheduler|
+            fibers_per_thread.times do |fid|
+              id = (tid * fibers_per_thread) + fid
+              Fiber.schedule do
+                local[id] = client.get("#{base_url}#{id}").text
+              end
+            end
+            fd_count = scheduler
+          end
+          [local, fd_count.waited_fds.size]
+        end
+      end
+
+      combined = {}
+      threads.each do |th|
+        local, waited_fd_count = th.value
+        assert_equal 1, waited_fd_count
+        combined.merge!(local)
+      end
+      threads.clear
+
+      expected = (thread_count * fibers_per_thread).times.each_with_object({}) do |i, h|
+        h[i] = "worker-#{i}"
+      end
+      assert_equal expected, combined
+    end
+
+    3.times { GC.start(full_mark: true, immediate_sweep: true) }
+    GC.compact if GC.respond_to?(:compact)
+  end
+
+  def test_transfer_based_scheduler_runs_concurrent_requests
+    transfer_scheduler_class = Class.new do
+      attr_reader :waited_fds
+
+      def initialize
+        @loop_fiber = Fiber.current
+        @readable = {}
+        @ready = []
+        @waited_fds = {}
+      end
+
+      def fiber(&block)
+        f = Fiber.new(blocking: false) do
+          block.call
+        ensure
+          @loop_fiber.transfer if Fiber.current != @loop_fiber && @loop_fiber.alive?
+        end
+        @ready << f
+        f
+      end
+
+      def io_wait(io, _events, _timeout)
+        @waited_fds[io.fileno] = true
+        @readable[io] = Fiber.current
+        @loop_fiber.transfer
+      ensure
+        @readable.delete(io) if @readable[io] == Fiber.current
+      end
+
+      def block(_blocker, _timeout = nil)
+        @loop_fiber.transfer
+      end
+
+      def unblock(_blocker, fiber)
+        @ready << fiber if fiber.alive? && !@ready.include?(fiber)
+      end
+
+      def kernel_sleep(duration = nil)
+        sleep(duration) if duration
+      end
+
+      def fiber_interrupt(fiber, exception)
+        @readable.delete_if { |_, waiting| waiting == fiber }
+        @ready.delete(fiber)
+        fiber.raise(exception) if fiber.alive?
+      end
+
+      def close
+        until @ready.empty? && @readable.empty?
+          while (fiber = @ready.shift)
+            fiber.transfer if fiber.alive?
+          end
+          break if @readable.empty?
+
+          ready_r, = IO.select(@readable.keys, nil, nil, 0.05)
+          ready_r&.each do |io|
+            fiber = @readable.delete(io)
+            @ready << fiber if fiber&.alive? && !@ready.include?(fiber)
+          end
+        end
+      end
+    end
+
+    worker_count = 6
+    delay = 0.08
+    with_delayed_server(worker_count, delay) do |base_url|
+      client = Wreq::Client.new(no_proxy: true, timeout: 5)
+      results = {}
+      scheduler = transfer_scheduler_class.new
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      Fiber.set_scheduler(scheduler)
+      begin
+        worker_count.times do |idx|
+          Fiber.schedule do
+            results[idx] = client.get("#{base_url}#{idx}").text
+          end
+        end
+      ensure
+        Fiber.set_scheduler(nil)
+      end
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expected = worker_count.times.each_with_object({}) { |i, h| h[i] = "worker-#{i}" }
+      assert_equal expected, results
+      assert_equal 1, scheduler.waited_fds.size
+      assert_operator elapsed, :<, worker_count * delay * 0.75
+    end
+  end
+
+  def test_fork_after_fiber_request_rejects_child_and_keeps_parent_reactor_working
+    skip "fork is not supported on this platform" unless Process.respond_to?(:fork)
+
+    with_delayed_server(2, 0.01) do |base_url|
+      script = <<~RUBY
+        require "wreq"
+
+        class MiniScheduler
+          def initialize
+            @readable = {}
+            @ready = []
+          end
+          def fiber(&block)
+            f = Fiber.new(blocking: false, &block)
+            @ready << f
+            f
+          end
+          def io_wait(io, _events, _timeout)
+            @readable[io] = Fiber.current
+            Fiber.yield
+          end
+          def block(_blocker, _timeout = nil)
+            Fiber.yield
+          end
+          def unblock(_blocker, fiber)
+            @ready << fiber if fiber.alive?
+          end
+          def kernel_sleep(duration = nil)
+            sleep(duration) if duration
+          end
+          def fiber_interrupt(fiber, exception)
+            @readable.delete_if { |_, f| f == fiber }
+            fiber.raise(exception) if fiber.alive?
+          end
+          def close
+            until @ready.empty? && @readable.empty?
+              while (f = @ready.shift)
+                f.resume if f.alive?
+              end
+              break if @readable.empty?
+              ready_r, = IO.select(@readable.keys, nil, nil, 0.05)
+              ready_r&.each do |io|
+                f = @readable.delete(io)
+                @ready << f if f&.alive?
+              end
+            end
+          end
+        end
+
+        def run_once(client, url)
+          out = nil
+          Fiber.set_scheduler(MiniScheduler.new)
+          begin
+            Fiber.schedule { out = client.get(url).text }
+          ensure
+            Fiber.set_scheduler(nil)
+          end
+          out
+        end
+
+        base_url = ARGV.fetch(0)
+        client = Wreq::Client.new(no_proxy: true, timeout: 5)
+        abort "parent pre-fork failed" unless run_once(client, "\#{base_url}0") == "worker-0"
+
+        pid = fork do
+          begin
+            run_once(Wreq::Client.new(no_proxy: true, timeout: 5), "\#{base_url}1")
+            abort "missing Wreq::ForkError"
+          rescue Wreq::ForkError
+            3.times { GC.start(full_mark: true, immediate_sweep: true) }
+            exit! 0
+          end
+        end
+
+        _, status = Process.wait2(pid)
+        abort "child failed: \#{status.inspect}" unless status.success?
+        abort "parent post-fork failed" unless run_once(client, "\#{base_url}1") == "worker-1"
+        puts "ok"
+      RUBY
+
+      lib_dir = File.expand_path("../lib", __dir__)
+      output = Timeout.timeout(10) do
+        IO.popen([RbConfig.ruby, "-I#{lib_dir}", "-e", script, base_url], err: %i[child out], &:read)
+      end
+      assert $?.success?, "Subprocess failed: #{output}"
+      assert_equal "ok", output.strip
+    end
+  end
+
   private
+
+  def with_gated_server(count)
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    accepted = Queue.new
+    gates = Array.new(count) { Queue.new }
+    handlers = []
+
+    accept_thread = Thread.new do
+      count.times do
+        socket = server.accept
+        handlers << Thread.new(socket) do |conn|
+          request_line = conn.gets
+          while (line = conn.gets)
+            break if line == "\r\n"
+          end
+          id = request_line.to_s.split(" ")[1].to_s.delete_prefix("/").to_i
+          accepted << id
+          gates[id].pop
+          body = "worker-#{id}"
+          conn.write(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}"
+          )
+        rescue IOError, SystemCallError
+          nil
+        ensure
+          conn.close unless conn.closed?
+        end
+      end
+    rescue IOError, SystemCallError
+      nil
+    ensure
+      server.close unless server.closed?
+    end
+    accept_thread.report_on_exception = false
+
+    yield "http://127.0.0.1:#{port}/", accepted, gates
+  ensure
+    gates&.each { |g| g << true if g.empty? }
+    server&.close unless server&.closed?
+    accept_thread&.join(5)
+    handlers.each { |t| t.join(5) }
+  end
 
   def run_with_scheduler
     scheduler = SelectScheduler.new

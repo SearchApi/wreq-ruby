@@ -44,6 +44,9 @@ use crate::{
     error::{fiber_wake_pipe_error, interrupt_error, memory_error},
 };
 
+/// Maximum buffer capacity retained on an idle thread after a burst spike.
+const MAX_IDLE_CAPACITY: usize = 4096;
+
 /// Cached hidden `Thread` instance variable ID (no `@` prefix -> invisible to Ruby).
 static REACTOR_IVAR: LazyId = LazyId::new("__wreq_fiber_reactor");
 
@@ -121,6 +124,17 @@ where
         }
     };
 
+    // Arm the guard immediately after registering so any subsequent exit
+    // releases leadership or removes the Follower entry.
+    let mut wait_guard = WaitGuard {
+        ruby,
+        reactor,
+        scheduler,
+        token,
+        abort_handle: None,
+        armed: true,
+    };
+
     let (tx, mut rx) = oneshot::channel();
     let task_shared = shared.clone();
     let handle = runtime.spawn(async move {
@@ -134,17 +148,7 @@ where
         let output = make_future().await;
         let _ = tx.send(output);
     });
-
-    // Guard aborts the Tokio task on cancellation/error and hands off
-    // leadership if this Fiber held `Active(token)` or `Promoted(token)`.
-    let mut wait_guard = WaitGuard {
-        ruby,
-        reactor,
-        scheduler,
-        token,
-        abort_handle: Some(handle.abort_handle()),
-        armed: true,
-    };
+    wait_guard.abort_handle = Some(handle.abort_handle());
 
     let read_io = ruby.get_inner(reactor.read_io);
     let blocker = ruby.get_inner(reactor.blocker);
@@ -170,7 +174,7 @@ where
             // Drain any tokens/wake byte that arrived before entering
             // `io_wait_readable` (e.g., eager completions or completions during
             // leadership handoff) and unblock ready Followers first.
-            dispatch_ready_tokens(ruby, reactor, &shared, scheduler, blocker)?;
+            dispatch_ready_tokens(ruby, &mut wait_guard, &shared, scheduler, blocker)?;
 
             match rx.try_recv() {
                 Ok(output) => {
@@ -184,13 +188,14 @@ where
                 Err(oneshot::error::TryRecvError::Empty) => {}
             }
 
-            protect(|| {
+            call_scheduler_or_handoff(&mut wait_guard, || {
                 #[allow(unsafe_code)]
                 // SAFETY: Called on a Ruby thread holding the GVL with live
                 // `scheduler` and `read_io` VALUEs. `LeaderState::Active(token)`
                 // ensures at most one Fiber waits on `read_io` at a time.
-                // `protect` traps cancellation so `wait_guard` aborts the Tokio
-                // task and promotes a surviving Follower on unwind.
+                // `call_scheduler_or_handoff` runs `abort_and_handoff` inside
+                // `rb_ensure` so cancellation aborts Tokio and hands off cleanly
+                // without disturbing `ec->errinfo`.
                 unsafe {
                     rb_sys::rb_fiber_scheduler_io_wait_readable(
                         scheduler.as_raw(),
@@ -201,14 +206,15 @@ where
 
             // Immediately drain the wake pipe and unblock ready Followers so
             // the pipe is cleared even if this Leader finishes on the next check.
-            dispatch_ready_tokens(ruby, reactor, &shared, scheduler, blocker)?;
+            dispatch_ready_tokens(ruby, &mut wait_guard, &shared, scheduler, blocker)?;
         } else {
-            protect(|| {
+            call_scheduler_or_handoff(&mut wait_guard, || {
                 #[allow(unsafe_code)]
                 // SAFETY: Called on a Ruby thread holding the GVL with live
-                // `scheduler` and `blocker` VALUEs. `protect` traps any Ruby
-                // exception or jump tag (`Async::Stop`, `Fiber#raise`, `Timeout`,
-                // `Thread#kill`) so `wait_guard` aborts the Tokio task on unwind.
+                // `scheduler` and `blocker` VALUEs. `call_scheduler_or_handoff`
+                // traps any Ruby exception or jump tag (`Async::Stop`,
+                // `Fiber#raise`, `Timeout`, `Thread#kill`) and runs cleanup
+                // inside `rb_ensure`.
                 unsafe {
                     rb_sys::rb_fiber_scheduler_block(
                         scheduler.as_raw(),
@@ -310,6 +316,21 @@ struct ReactorState {
     ready_buf: Vec<Opaque<Fiber>>,
 }
 
+impl ReactorState {
+    /// Trim oversized heap buffers once no waiters remain after a burst spike.
+    fn shrink_idle_buffers(&mut self) {
+        if self.waiters.capacity() > MAX_IDLE_CAPACITY {
+            self.waiters.shrink_to(MAX_IDLE_CAPACITY);
+        }
+        if self.completed_buf.capacity() > MAX_IDLE_CAPACITY {
+            self.completed_buf.shrink_to(MAX_IDLE_CAPACITY);
+        }
+        if self.ready_buf.capacity() > MAX_IDLE_CAPACITY {
+            self.ready_buf.shrink_to(MAX_IDLE_CAPACITY);
+        }
+    }
+}
+
 /// Thread-safe completion queue and coalesced wake pipe shared with Tokio workers.
 ///
 /// Field declaration order ensures `state` (owning [`PipeWriter`]) drops before
@@ -389,29 +410,93 @@ impl WaitGuard<'_> {
         self.release_and_handoff();
     }
 
+    /// Abort the in-flight Tokio task and complete registration/leadership
+    /// cleanup exactly once (called from `rb_ensure` on Ruby unwind or `Drop`).
+    fn abort_and_handoff(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        if let Some(handle) = self.abort_handle.take() {
+            handle.abort();
+        }
+        self.release_and_handoff();
+    }
+
     fn release_and_handoff(&self) {
+        let held_leadership = self
+            .reactor
+            .state
+            .try_borrow_mut()
+            .ok()
+            .is_some_and(|mut state| {
+                state.waiters.remove(&self.token);
+                let is_active = state.leader == LeaderState::Active(self.token);
+                let is_promoted = state.leader == LeaderState::Promoted(self.token);
+                if is_promoted {
+                    // Hold `Active` while draining any residual `ready_buf` so
+                    // an eager scheduler cannot re-enter `dispatch_ready_tokens`.
+                    state.leader = LeaderState::Active(self.token);
+                }
+                is_active || is_promoted
+            });
+
+        if !held_leadership {
+            return;
+        }
+
+        let blocker = self.ruby.get_inner(self.reactor.blocker);
+
+        // Drain any completed Followers still queued in `ready_buf` (for
+        // example if the Leader unwound mid-`dispatch_ready_tokens`) before
+        // relinquishing leadership, so completed Fibers are never stranded.
+        loop {
+            let next_ready = self
+                .reactor
+                .state
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut state| state.ready_buf.pop().map(|f| self.ruby.get_inner(f)));
+            let Some(fiber) = next_ready else {
+                break;
+            };
+            let _ = protect(|| {
+                #[allow(unsafe_code)]
+                // SAFETY: Called on the GVL-holding Ruby thread inside
+                // `rb_ensure` (or normal completion / Rust error return) with
+                // live `scheduler`, `blocker`, and `fiber` VALUEs while zero
+                // `RefCell` borrows are held. Errors are ignored so cleanup
+                // never masks completion results or cancellation tags.
+                unsafe {
+                    rb_sys::rb_fiber_scheduler_unblock(
+                        self.scheduler.as_raw(),
+                        blocker.as_raw(),
+                        fiber.as_raw(),
+                    )
+                }
+            });
+        }
+
         let next_leader = self
             .reactor
             .state
             .try_borrow_mut()
             .ok()
             .and_then(|mut state| {
-                state.waiters.remove(&self.token);
-                let held_leadership = matches!(
-                    state.leader,
-                    LeaderState::Active(t) | LeaderState::Promoted(t) if t == self.token
-                );
-                if !held_leadership {
+                if state.leader != LeaderState::Active(self.token) {
                     return None;
                 }
                 state.leader = LeaderState::None;
-                let (&next_token, &next_fiber) = state.waiters.iter().next()?;
-                state.leader = LeaderState::Promoted(next_token);
-                Some((next_token, self.ruby.get_inner(next_fiber)))
+                if let Some((&next_token, &next_fiber)) = state.waiters.iter().next() {
+                    state.leader = LeaderState::Promoted(next_token);
+                    Some((next_token, self.ruby.get_inner(next_fiber)))
+                } else {
+                    state.shrink_idle_buffers();
+                    None
+                }
             });
 
         if let Some((next_token, next_fiber)) = next_leader {
-            let blocker = self.ruby.get_inner(self.reactor.blocker);
             let res = protect(|| {
                 #[allow(unsafe_code)]
                 // SAFETY: Called on the GVL-holding Ruby thread with live
@@ -438,14 +523,81 @@ impl WaitGuard<'_> {
 
 impl Drop for WaitGuard<'_> {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if let Some(handle) = self.abort_handle.take() {
-            handle.abort();
-        }
-        self.release_and_handoff();
+        self.abort_and_handoff();
     }
+}
+
+/// Run a Ruby `Fiber::Scheduler` C-API call inside `rb_protect(rb_ensure(...))`.
+///
+/// Running [`WaitGuard::abort_and_handoff`] inside CRuby's `rb_ensure` callback
+/// lets CRuby itself save and restore `ec->errinfo` — including internal
+/// non-`Exception` jump payloads for `TAG_FATAL` (`Thread#kill`/`Fiber#kill`),
+/// `TAG_THROW`, and `TAG_BREAK` — before any cleanup `unblock` executes.
+fn call_scheduler_or_handoff<F>(
+    wait_guard: &mut WaitGuard<'_>,
+    func: F,
+) -> Result<(), magnus::Error>
+where
+    F: FnOnce() -> rb_sys::VALUE,
+{
+    struct EnsureCtx<'a, 'rb, F> {
+        func: Option<F>,
+        wait_guard: &'a mut WaitGuard<'rb>,
+        completed: bool,
+    }
+
+    /// Invoke the wrapped scheduler C-API call once.
+    ///
+    /// # Safety
+    ///
+    /// `arg` must be the address of a stack-pinned `EnsureCtx` that outlives
+    /// `rb_ensure` and is not concurrently accessed.
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn body<F: FnOnce() -> rb_sys::VALUE>(arg: rb_sys::VALUE) -> rb_sys::VALUE {
+        // SAFETY: `call_scheduler_or_handoff` passes `&raw mut ctx` and `body`
+        // runs strictly before `cleanup`.
+        let ctx = unsafe { &mut *(arg as usize as *mut EnsureCtx<'_, '_, F>) };
+        let Some(func) = ctx.func.take() else {
+            return rb_sys::Qnil as rb_sys::VALUE;
+        };
+        let ret = func();
+        ctx.completed = true;
+        ret
+    }
+
+    /// Run `abort_and_handoff` when `body` unwound via a Ruby exception or jump.
+    ///
+    /// # Safety
+    ///
+    /// `arg` must be the address of the same stack-pinned `EnsureCtx`; `body`
+    /// has already returned or longjmped out.
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn cleanup<F>(arg: rb_sys::VALUE) -> rb_sys::VALUE {
+        // SAFETY: `body` is no longer active, so exclusive access to `ctx` holds.
+        // `abort_and_handoff` traps Ruby errors with `protect` and does not panic.
+        let ctx = unsafe { &mut *(arg as usize as *mut EnsureCtx<'_, '_, F>) };
+        if !ctx.completed {
+            ctx.wait_guard.abort_and_handoff();
+        }
+        rb_sys::Qnil as rb_sys::VALUE
+    }
+
+    let mut ctx = EnsureCtx {
+        func: Some(func),
+        wait_guard,
+        completed: false,
+    };
+    let arg = (&raw mut ctx) as usize as rb_sys::VALUE;
+
+    protect(|| {
+        #[allow(unsafe_code)]
+        // SAFETY: Called on a Ruby thread holding the GVL while `ctx` stays
+        // pinned on this stack frame for the duration of `rb_ensure`.
+        unsafe {
+            rb_sys::rb_ensure(Some(body::<F>), arg, Some(cleanup::<F>), arg)
+        }
+    })
+    .map(|_| ())
 }
 
 /// Transition a woken Follower into [`LeaderState::Active`] if leadership is
@@ -482,11 +634,12 @@ fn try_assume_leadership(
 /// continues marking them even if `scheduler.unblock` triggers GC.
 fn dispatch_ready_tokens(
     ruby: &Ruby,
-    reactor: Obj<FiberReactor>,
+    wait_guard: &mut WaitGuard<'_>,
     shared: &SharedWake,
     scheduler: Value,
     blocker: Value,
 ) -> Result<(), magnus::Error> {
+    let reactor = wait_guard.reactor;
     let has_ready = {
         let mut state = reactor
             .state
@@ -528,12 +681,13 @@ fn dispatch_ready_tokens(
         let Some(fiber) = next_fiber else {
             return Ok(());
         };
-        protect(|| {
+        call_scheduler_or_handoff(wait_guard, || {
             #[allow(unsafe_code)]
             // SAFETY: Called on the GVL-holding Ruby thread with live
             // `scheduler`, `blocker`, and `fiber` VALUEs while zero `RefCell`
             // borrows are held. Any remaining ready Fibers stay rooted in
-            // `state.ready_buf` via `FiberReactor::mark`.
+            // `state.ready_buf` via `FiberReactor::mark` and are drained by
+            // `abort_and_handoff` if `unblock` unwinds.
             unsafe {
                 rb_sys::rb_fiber_scheduler_unblock(
                     scheduler.as_raw(),
