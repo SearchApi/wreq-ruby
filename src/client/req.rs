@@ -362,8 +362,8 @@ fn send_on_runtime<F, Fut>(
     make_future: F,
 ) -> Result<Value, magnus::Error>
 where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = wreq::Result<wreq::Response>>,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = wreq::Result<wreq::Response>> + Send + 'static,
 {
     if ruby.block_given() {
         let response = runtime

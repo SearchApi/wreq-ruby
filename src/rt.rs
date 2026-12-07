@@ -1,12 +1,19 @@
+//! Unified Tokio runtime ownership and Ruby execution bridge.
+//!
+//! Callers use [`RuntimeHandle`], [`block_on`], and [`nogvl`] without knowing
+//! whether the calling Ruby code is running on a regular OS thread (releasing
+//! the GVL in [`gvl`]) or inside a non-blocking Fiber with an active
+//! `Fiber::Scheduler` (suspending the Fiber via [`fiber`]).
+
+mod fiber;
+mod gvl;
+
 use std::{io, sync::OnceLock};
 
-use magnus::Ruby;
+use magnus::{Ruby, Value};
 use tokio::runtime::{Builder, Runtime as TokioRuntime};
 
-use crate::{
-    error::{interrupt_error, runtime_initialization_error},
-    gvl,
-};
+use crate::error::runtime_initialization_error;
 
 #[cfg(unix)]
 use crate::{
@@ -16,6 +23,44 @@ use crate::{
 
 /// Initialize the global runtime lazily and preserve failures for Ruby.
 static RUNTIME: OnceLock<Result<TokioRuntime, io::Error>> = OnceLock::new();
+
+/// Execution backend selected dynamically for the current Ruby calling context.
+enum ExecutionContext {
+    /// Non-blocking Fiber driven by an active `Fiber::Scheduler`.
+    Fiber(Value),
+    /// Regular Ruby thread or blocking Fiber using `rb_thread_call_without_gvl`.
+    Thread,
+}
+
+impl ExecutionContext {
+    /// Detect whether the current Ruby call should yield to a `Fiber::Scheduler`
+    /// or release the GVL on the calling OS thread.
+    #[inline]
+    fn current(ruby: &Ruby) -> Self {
+        match fiber::current_scheduler(ruby) {
+            Some(scheduler) => Self::Fiber(scheduler),
+            None => Self::Thread,
+        }
+    }
+
+    /// Drive `make_future` on `runtime` using the selected Ruby backend.
+    fn block_on_with<F, Fut>(
+        self,
+        ruby: &Ruby,
+        runtime: &TokioRuntime,
+        make_future: F,
+    ) -> Result<Fut::Output, magnus::Error>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future + Send + 'static,
+        Fut::Output: Send + 'static,
+    {
+        match self {
+            Self::Fiber(scheduler) => fiber::block_on_with(ruby, runtime, scheduler, make_future),
+            Self::Thread => gvl::block_on_with(ruby, runtime, make_future),
+        }
+    }
+}
 
 /// Handle selecting the Tokio runtime used by a client or response.
 ///
@@ -36,26 +81,31 @@ impl RuntimeHandle {
         }
     }
 
-    /// Block on a future to completion on this runtime without holding Ruby's GVL.
+    /// Drive a future to completion on this runtime without blocking Ruby.
     ///
-    /// The future runs without Ruby's GVL, so it must not construct Ruby objects or
-    /// Ruby exceptions. Its output is returned unchanged. If that output is a
-    /// `Result`, convert its error after this function returns and reacquires the
-    /// GVL.
+    /// Automatically dispatches to the active `Fiber::Scheduler` inside a
+    /// non-blocking Fiber or releases Ruby's GVL with UBF cancellation on a
+    /// regular thread.
+    ///
+    /// The future must not construct Ruby objects or Ruby exceptions. Its
+    /// output is returned unchanged after returning to the Ruby thread.
     ///
     /// # Errors
     ///
     /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
     /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized,
-    /// or `Wreq::InterruptError` if Ruby interrupts the operation.
+    /// `Wreq::InterruptError` if Ruby interrupts a thread wait, or the
+    /// original Ruby exception/jump if a Fiber wait is cancelled.
     pub(crate) fn block_on<F>(&self, ruby: &Ruby, future: F) -> Result<F::Output, magnus::Error>
     where
-        F: Future,
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
     {
         self.block_on_with(ruby, move || future)
     }
 
-    /// Build a future off the GVL and block on it to completion on this runtime.
+    /// Build a future off the GVL (or on a Tokio worker in Fiber mode) and
+    /// drive it to completion on this runtime.
     ///
     /// Keeping synchronous setup (such as request building and serialization)
     /// inside `make_future` avoids bloating the async state machine while still
@@ -65,26 +115,20 @@ impl RuntimeHandle {
     ///
     /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
     /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized,
-    /// or `Wreq::InterruptError` if Ruby interrupts the operation.
+    /// `Wreq::InterruptError` if Ruby interrupts a thread wait, or the
+    /// original Ruby exception/jump if a Fiber wait is cancelled.
     pub(crate) fn block_on_with<F, Fut>(
         &self,
         ruby: &Ruby,
         make_future: F,
     ) -> Result<Fut::Output, magnus::Error>
     where
-        F: FnOnce() -> Fut,
-        Fut: Future,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future + Send + 'static,
+        Fut::Output: Send + 'static,
     {
         let runtime = self.resolve(ruby)?;
-        let result = gvl::nogvl_cancellable(|flag| {
-            let future = {
-                let _enter = runtime.enter();
-                make_future()
-            };
-            runtime.block_on(flag.run(future))
-        });
-
-        result.ok_or_else(|| interrupt_error(ruby))
+        ExecutionContext::current(ruby).block_on_with(ruby, runtime, make_future)
     }
 }
 
@@ -94,7 +138,7 @@ impl RuntimeHandle {
 ///
 /// Returns `Wreq::ForkError` when the global runtime belongs to the parent
 /// process.
-fn ensure_runtime_owner(ruby: &Ruby) -> Result<(), magnus::Error> {
+pub(crate) fn ensure_runtime_owner(ruby: &Ruby) -> Result<(), magnus::Error> {
     #[cfg(unix)]
     if let Some((owner_pid, current_pid)) = arch::forked_process_ids() {
         return Err(fork_error(ruby, owner_pid, current_pid));
@@ -123,16 +167,32 @@ fn default_runtime(ruby: &Ruby) -> Result<&'static TokioRuntime, magnus::Error> 
         .map_err(|err| runtime_initialization_error(ruby, err))
 }
 
-/// Block on a future to completion on the current process's default Tokio runtime.
+/// Drive a future to completion on the current process's default Tokio runtime.
 ///
 /// # Errors
 ///
 /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
 /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized,
-/// or `Wreq::InterruptError` if Ruby interrupts the operation.
+/// `Wreq::InterruptError` if Ruby interrupts a thread wait, or the original
+/// Ruby exception/jump if a Fiber wait is cancelled.
 pub(crate) fn block_on<F>(ruby: &Ruby, future: F) -> Result<F::Output, magnus::Error>
 where
-    F: Future,
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
 {
     RuntimeHandle::Default.block_on(ruby, future)
+}
+
+/// Run synchronous non-Ruby work without holding Ruby's GVL.
+///
+/// Used for short native operations that do not await Tokio futures (such as
+/// building a client or dropping a detached stream). Must not be nested or
+/// invoke Ruby APIs.
+#[inline]
+pub(crate) fn nogvl<F, R>(func: F) -> R
+where
+    F: FnOnce() -> R,
+    R: Sized,
+{
+    gvl::nogvl(func)
 }

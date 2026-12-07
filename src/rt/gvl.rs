@@ -1,4 +1,10 @@
-//! FFI helpers for releasing Ruby's GVL with interrupt cancellation support.
+//! Thread-mode Ruby GVL release and UBF cancellation backend.
+//!
+//! Releases Ruby's GVL via `rb_thread_call_without_gvl` so other Ruby threads
+//! can run in parallel while a Tokio future or short native call executes.
+//! Ruby's unblock function (UBF) signals [`CancelFlag`] without invoking any
+//! Ruby API; after reacquiring the GVL, wreq-owned cancellations map to
+//! `Wreq::InterruptError`.
 
 use std::{
     ffi::c_void,
@@ -10,8 +16,11 @@ use std::{
     task::Poll,
 };
 
+use magnus::Ruby;
 use rb_sys::rb_thread_call_without_gvl;
-use tokio::sync::Notify;
+use tokio::{runtime::Runtime as TokioRuntime, sync::Notify};
+
+use crate::error::interrupt_error;
 
 /// Container for safely passing a closure and its result through a C callback.
 struct Args<F, R> {
@@ -25,7 +34,7 @@ struct Args<F, R> {
 /// flag on the calling thread's stack for the entire duration of
 /// `rb_thread_call_without_gvl` and only exposes shared `&CancelFlag` references
 /// to both the callback and Ruby's unblock function.
-pub struct CancelFlag {
+struct CancelFlag {
     cancelled: AtomicBool,
     notify: Notify,
 }
@@ -53,7 +62,7 @@ impl CancelFlag {
     /// waiter, avoiding `Notify` mutex locking and `Waker` cloning whenever
     /// `future` completes on its first poll (such as already-buffered response
     /// frames or non-full body channels).
-    pub async fn run<F: Future>(&self, future: F) -> Option<F::Output> {
+    async fn run<F: Future>(&self, future: F) -> Option<F::Output> {
         let mut future = pin!(future);
         let mut notified = pin!(self.notify.notified());
 
@@ -114,13 +123,11 @@ unsafe extern "C" fn unblock_func(arg: *mut c_void) {
     }
 }
 
-/// Executes the given closure without holding the Ruby GVL (Global VM Lock).
+/// Execute `func` without holding Ruby's GVL.
 ///
-/// WARNING: Do NOT nest calls to [`nogvl`] or [`nogvl_cancellable`] inside each other.
-/// Nesting these functions will cause Ruby thread deadlock, because the inner call
-/// will block waiting for the GVL while the outer call has already released it.
-/// This results in all Ruby threads being suspended indefinitely.
-pub fn nogvl<F, R>(func: F) -> R
+/// WARNING: Do NOT nest calls to [`nogvl`] or [`block_on_with`] inside each
+/// other; reacquiring the GVL inside an already-released region deadlocks.
+pub(super) fn nogvl<F, R>(func: F) -> R
 where
     F: FnOnce() -> R,
     R: Sized,
@@ -143,13 +150,36 @@ where
     }
 }
 
-/// Executes the given closure without GVL, supporting cancellation via thread interrupt.
+/// Build `make_future` off the GVL and drive it to completion on `runtime`
+/// with Ruby UBF cancellation support.
 ///
-/// WARNING: Do NOT nest calls to [`nogvl`] or [`nogvl_cancellable`] inside each other.
-/// Nesting these functions will cause Ruby thread deadlock, because the inner call
-/// will block waiting for the GVL while the outer call has already released it.
-/// This results in all Ruby threads being suspended indefinitely.
-pub fn nogvl_cancellable<F, R>(func: F) -> R
+/// # Errors
+///
+/// Returns `Wreq::InterruptError` when wreq's native cancellation finishes
+/// without a pending Ruby exception or fatal thread-kill event.
+pub(super) fn block_on_with<F, Fut>(
+    ruby: &Ruby,
+    runtime: &TokioRuntime,
+    make_future: F,
+) -> Result<Fut::Output, magnus::Error>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future,
+{
+    let result = nogvl_cancellable(|flag| {
+        let future = {
+            let _enter = runtime.enter();
+            make_future()
+        };
+        runtime.block_on(flag.run(future))
+    });
+
+    result.ok_or_else(|| interrupt_error(ruby))
+}
+
+/// Execute `func` without the GVL, providing a stack-allocated [`CancelFlag`]
+/// wired to Ruby's unblock function.
+fn nogvl_cancellable<F, R>(func: F) -> R
 where
     F: FnOnce(&CancelFlag) -> R,
     R: Sized,

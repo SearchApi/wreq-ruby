@@ -21,8 +21,8 @@ use wreq::header::{self, HeaderMap, HeaderValue};
 use crate::{
     arch::ProcessLocal,
     error::{header_value_error, type_error},
-    gvl,
     options::{FromRubyOption, derive_deftly_template_RubyOptions},
+    rt,
 };
 
 use self::helper::{CookieExpiration, to_ruby_time, to_unix_timestamp};
@@ -334,13 +334,13 @@ impl Jar {
         let jar = self.0.get(&ruby)?;
 
         if let Ok(cookie) = Obj::<Cookie>::try_convert(cookie) {
-            gvl::nogvl(|| jar.add(cookie.clone_for_jar(), &url));
+            rt::nogvl(|| jar.add(cookie.clone_for_jar(), &url));
             return Ok(());
         }
 
         let cookie = String::try_convert(cookie)
             .map_err(|_| type_error(&ruby, "cookie must be a Wreq::Cookie or String"))?;
-        gvl::nogvl(|| jar.add(cookie.as_ref(), &url));
+        rt::nogvl(|| jar.add(cookie.as_ref(), &url));
         Ok(())
     }
 
@@ -351,7 +351,7 @@ impl Jar {
     /// Returns `Wreq::ForkError` when the jar belongs to a parent process.
     pub fn remove(ruby: &Ruby, rb_self: &Self, name: String, url: String) -> Result<(), Error> {
         let jar = rb_self.0.get(ruby)?;
-        gvl::nogvl(|| jar.remove(name, &url));
+        rt::nogvl(|| jar.remove(name, &url));
         Ok(())
     }
 
@@ -362,7 +362,7 @@ impl Jar {
     /// Returns `Wreq::ForkError` when the jar belongs to a parent process.
     pub fn clear(ruby: &Ruby, rb_self: &Self) -> Result<(), Error> {
         let jar = rb_self.0.get(ruby)?;
-        gvl::nogvl(|| jar.clear());
+        rt::nogvl(|| jar.clear());
         Ok(())
     }
 

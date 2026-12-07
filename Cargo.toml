@@ -17,7 +17,7 @@ doc = false
 name = "wreq_ruby"
 
 [dependencies]
-magnus = { version = "0.9.0", features = ["bytes"] }
+magnus = { version = "0.9.0", features = ["bytes", "rb-sys"] }
 rb-sys = { version = "0.9.128", default-features = false }
 tokio = { version = "1.53.1", features = [
     "rt-multi-thread",

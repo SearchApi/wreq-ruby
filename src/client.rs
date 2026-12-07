@@ -18,11 +18,10 @@ use crate::{
     cookie::Jar,
     emulate::Emulation,
     error::wreq_error,
-    gvl,
     header::{Headers, OrigHeaders, UserAgent},
     http::Method,
     options::{Validator, derive_deftly_template_RubyOptions, parse_optional_hash_args},
-    rt::RuntimeHandle,
+    rt::{self, RuntimeHandle},
 };
 
 /// A builder for `Client`.
@@ -233,7 +232,7 @@ impl Client {
             .transpose()?;
 
         let ca_bundle = params.take_ca_bundle(ruby)?;
-        let result = gvl::nogvl(|| {
+        let result = rt::nogvl(|| {
             let mut builder = wreq::Client::builder();
 
             // Emulation options.
