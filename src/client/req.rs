@@ -19,55 +19,109 @@ use crate::{
     rt::RuntimeHandle,
 };
 
-/// Redirect configuration shared between `Client::Builder` and [`Request`].
-pub(super) struct RedirectOptions {
-    allow: Option<bool>,
-    max: Option<usize>,
+/// A parsed Ruby HTTP request ready to resolve a client and execute.
+///
+/// Holds `(method, url)` plus an optional non-empty options Hash so 0-kwarg
+/// requests skip [`Builder`] construction completely, while module-level
+/// requests still validate options before building a default client.
+pub(super) struct Request {
+    method: Method,
+    url: String,
+    options: Option<RHash>,
 }
 
-impl RedirectOptions {
-    /// Capture the raw redirect option fields from a builder or request.
-    #[inline]
-    pub(super) const fn new(allow: Option<bool>, max: Option<usize>) -> Self {
-        Self { allow, max }
-    }
-
-    /// Enforce that `:max_redirects` is only accepted when `:allow_redirects` is `true`.
+impl Request {
+    /// Parse `(url, **options)` for a fixed HTTP method.
     ///
     /// # Errors
     ///
-    /// Returns `ArgumentError` when `:max_redirects` is set without `:allow_redirects => true`.
-    pub(super) fn validate(self, ruby: &Ruby) -> Result<(), magnus::Error> {
-        Validator::new(ruby)
-            .require_when_present(
-                "max_redirects",
-                self.max.is_some(),
-                self.allow == Some(true),
-                ":allow_redirects to be true",
-            )
-            .finish()
+    /// Returns `ArgumentError` for invalid arity or `TypeError` for invalid argument types.
+    pub(super) fn from_url_args(method: Method, args: &[Value]) -> Result<Self, magnus::Error> {
+        if let [url, tail @ ..] = args
+            && let Some(options) = split_optional_hash(tail)
+        {
+            return Ok(Self {
+                method,
+                url: String::try_convert(*url)?,
+                options,
+            });
+        }
+        let scanned = scan_args::<(String,), (), (), (), RHash, ()>(args)?;
+        Ok(Self {
+            method,
+            url: scanned.required.0,
+            options: non_empty_hash(scanned.keywords),
+        })
     }
 
-    /// Build a `wreq::redirect::Policy` when redirects were explicitly configured.
-    #[inline]
-    pub(super) fn into_policy(self) -> Option<wreq::redirect::Policy> {
-        match self.allow {
-            Some(false) => Some(wreq::redirect::Policy::none()),
-            Some(true) => Some(
-                self.max
-                    .map(wreq::redirect::Policy::limited)
-                    .unwrap_or_default(),
-            ),
-            None => None,
+    /// Parse `(method, url, **options)` for dynamic-method requests.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ArgumentError` for invalid arity or `TypeError` for invalid argument types.
+    pub(super) fn from_method_args(args: &[Value]) -> Result<Self, magnus::Error> {
+        if let [method, url, tail @ ..] = args
+            && let Some(options) = split_optional_hash(tail)
+        {
+            return Ok(Self {
+                method: *Obj::<Method>::try_convert(*method)?,
+                url: String::try_convert(*url)?,
+                options,
+            });
+        }
+        let scanned = scan_args::<(Obj<Method>, String), (), (), (), RHash, ()>(args)?;
+        Ok(Self {
+            method: *scanned.required.0,
+            url: scanned.required.1,
+            options: non_empty_hash(scanned.keywords),
+        })
+    }
+
+    /// Validate any options, resolve the native client via `get_client`, and send
+    /// the request in a single no-GVL call.
+    ///
+    /// # Errors
+    ///
+    /// Returns Ruby option validation errors before calling `get_client`,
+    /// followed by client resolution, `Wreq::ForkError`, `Wreq::InterruptError`,
+    /// or mapped `wreq` errors.
+    pub(super) fn send(
+        self,
+        ruby: &Ruby,
+        runtime: RuntimeHandle,
+        get_client: impl FnOnce() -> Result<Client, magnus::Error>,
+    ) -> Result<Response, magnus::Error> {
+        let Self {
+            method,
+            url,
+            options,
+        } = self;
+
+        match options {
+            None => {
+                let client = get_client()?;
+                send_on_runtime(ruby, runtime, move || {
+                    client.request(method.into_ffi(), &url).send()
+                })
+            }
+            Some(hash) => {
+                let options = Builder::from_hash(ruby, hash)?;
+                let client = get_client()?;
+                send_on_runtime(ruby, runtime, move || {
+                    options
+                        .apply_to(client.request(method.into_ffi(), &url))
+                        .send()
+                })
+            }
         }
     }
 }
 
-/// The parameters for a request.
+/// A builder for per-request keyword options converted from a Ruby Hash.
 #[derive(Educe, Deftly)]
 #[educe(Default)]
 #[derive_deftly(RubyOptions)]
-pub struct Request {
+struct Builder {
     /// The emulation option for the request.
     emulation: Option<Emulation>,
     /// The HTTP version to use for the request.
@@ -137,14 +191,9 @@ pub struct Request {
     body: Option<Body>,
 }
 
-impl Request {
-    /// Create a new [`Request`] from Ruby keyword arguments.
-    ///
-    /// # Errors
-    ///
-    /// Returns before network I/O for unknown, duplicate, unsupported,
-    /// conflicting, ineffective, or invalid option values.
-    pub fn new(ruby: &Ruby, hash: RHash) -> Result<Self, magnus::Error> {
+impl Builder {
+    /// Parse and validate per-request Ruby keyword options.
+    fn from_hash(ruby: &Ruby, hash: RHash) -> Result<Self, magnus::Error> {
         Self::parse_ruby_hash(
             ruby,
             hash,
@@ -162,16 +211,23 @@ impl Request {
                     ])
                     .finish()
             },
-            |req| RedirectOptions::new(req.allow_redirects, req.max_redirects).validate(ruby),
+            |opts| {
+                Validator::new(ruby)
+                    .require_when_present(
+                        stringify!(max_redirects),
+                        opts.max_redirects.is_some(),
+                        opts.allow_redirects == Some(true),
+                        ":allow_redirects to be true",
+                    )
+                    .finish()
+            },
         )
     }
 
     /// Apply configured options onto a native `wreq::RequestBuilder`.
     fn apply_to(mut self, mut builder: wreq::RequestBuilder) -> wreq::RequestBuilder {
-        // Emulation options.
+        // Emulation, version, and redirect options.
         apply_option!(set_if_some_inner, builder, self.emulation, emulation);
-
-        // Version options.
         apply_option!(
             set_if_some_map,
             builder,
@@ -179,6 +235,20 @@ impl Request {
             version,
             Version::into_ffi
         );
+        match self.allow_redirects {
+            Some(false) => {
+                builder = builder.redirect(wreq::redirect::Policy::none());
+            }
+            Some(true) => {
+                builder = builder.redirect(
+                    self.max_redirects
+                        .take()
+                        .map(wreq::redirect::Policy::limited)
+                        .unwrap_or_default(),
+                );
+            }
+            None => {}
+        }
 
         // Timeout options.
         apply_option!(
@@ -196,29 +266,10 @@ impl Request {
             Duration::from_secs
         );
 
-        // Network options.
-        apply_option!(set_if_some, builder, self.proxy, proxy);
-        apply_option!(set_if_some, builder, self.local_address, local_address);
-        #[cfg(any(
-            target_os = "android",
-            target_os = "fuchsia",
-            target_os = "illumos",
-            target_os = "ios",
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "solaris",
-            target_os = "tvos",
-            target_os = "visionos",
-            target_os = "watchos",
-        ))]
-        apply_option!(set_if_some, builder, self.interface, interface);
-
-        // Headers options.
+        // Headers & Cookies options.
+        apply_option!(set_if_some, builder, self.default_headers, default_headers);
         apply_option!(set_if_some_into_inner, builder, self.headers, headers);
         apply_option!(set_if_some_inner, builder, self.orig_headers, orig_headers);
-        apply_option!(set_if_some, builder, self.default_headers, default_headers);
-
-        // Cookies options.
         if let Some(cookies) = self.cookies.take() {
             for cookie in cookies.0 {
                 builder = builder.header(header::COOKIE, cookie);
@@ -238,12 +289,22 @@ impl Request {
             builder = builder.basic_auth(basic_auth.0, basic_auth.1);
         }
 
-        // Allow redirects options.
-        if let Some(policy) =
-            RedirectOptions::new(self.allow_redirects, self.max_redirects.take()).into_policy()
-        {
-            builder = builder.redirect(policy);
-        }
+        // Network options.
+        apply_option!(set_if_some, builder, self.proxy, proxy);
+        apply_option!(set_if_some, builder, self.local_address, local_address);
+        #[cfg(any(
+            target_os = "android",
+            target_os = "fuchsia",
+            target_os = "illumos",
+            target_os = "ios",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "solaris",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "watchos",
+        ))]
+        apply_option!(set_if_some, builder, self.interface, interface);
 
         // Compression options.
         apply_option!(set_if_some, builder, self.gzip, gzip);
@@ -251,7 +312,7 @@ impl Request {
         apply_option!(set_if_some, builder, self.deflate, deflate);
         apply_option!(set_if_some, builder, self.zstd, zstd);
 
-        // Query, form, JSON, and raw/streaming body options.
+        // Payload options.
         apply_option!(set_if_some_ref, builder, self.query, query);
         apply_option!(set_if_some_ref, builder, self.form, form);
         apply_option!(set_if_some_ref, builder, self.json, json);
@@ -263,144 +324,37 @@ impl Request {
     }
 }
 
-/// Parsed Ruby request invocation ready to resolve a client and execute.
+/// Extract an optional trailing options Hash on the common 0- or 1-kwarg path.
 ///
-/// Keeping invocation parsing separate from [`Request`] avoids placing `Request`
-/// on the stack for 0-kwarg calls while preserving pre-client option validation
-/// for module-level requests.
-pub(super) struct RequestCall {
-    method: Method,
-    url: String,
-    options: Option<RHash>,
+/// Returns `None` when the tail needs full `scan_args` error reporting.
+#[inline]
+fn split_optional_hash(tail: &[Value]) -> Option<Option<RHash>> {
+    match tail {
+        [] => Some(None),
+        [opts] => RHash::from_value(*opts).map(non_empty_hash),
+        _ => None,
+    }
 }
 
-impl RequestCall {
-    /// Construct a parsed invocation, collapsing empty option hashes to `None`.
-    #[inline]
-    fn new(method: Method, url: String, options: Option<RHash>) -> Self {
-        Self {
-            method,
-            url,
-            options: options.filter(|hash| !hash.is_empty()),
-        }
-    }
+/// Collapse an empty Ruby Hash to `None` so it takes the zero-option fast path.
+#[inline]
+fn non_empty_hash(hash: RHash) -> Option<RHash> {
+    (!hash.is_empty()).then_some(hash)
+}
 
-    /// Parse `(url, **options)` for a fixed HTTP method.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ArgumentError` for invalid arity or `TypeError` for invalid argument types.
-    pub(super) fn from_url_args(method: Method, args: &[Value]) -> Result<Self, magnus::Error> {
-        match args {
-            [url] => Ok(Self::new(method, String::try_convert(*url)?, None)),
-            [url, opts] => match RHash::from_value(*opts) {
-                Some(hash) => Ok(Self::new(method, String::try_convert(*url)?, Some(hash))),
-                None => Self::scan_url_args(method, args),
-            },
-            _ => Self::scan_url_args(method, args),
-        }
-    }
+/// Drive a `wreq` request future on `runtime` without the GVL and wrap the response.
+fn send_on_runtime<F, Fut>(
+    ruby: &Ruby,
+    runtime: RuntimeHandle,
+    make_future: F,
+) -> Result<Response, magnus::Error>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = wreq::Result<wreq::Response>>,
+{
+    let response = runtime
+        .block_on_with(ruby, make_future)?
+        .map_err(|err| wreq_error(ruby, err))?;
 
-    /// Parse `(method, url, **options)` for dynamic-method requests.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ArgumentError` for invalid arity or `TypeError` for invalid argument types.
-    pub(super) fn from_method_args(args: &[Value]) -> Result<Self, magnus::Error> {
-        match args {
-            [method, url] => Ok(Self::new(
-                *Obj::<Method>::try_convert(*method)?,
-                String::try_convert(*url)?,
-                None,
-            )),
-            [method, url, opts] => match RHash::from_value(*opts) {
-                Some(hash) => Ok(Self::new(
-                    *Obj::<Method>::try_convert(*method)?,
-                    String::try_convert(*url)?,
-                    Some(hash),
-                )),
-                None => Self::scan_method_args(args),
-            },
-            _ => Self::scan_method_args(args),
-        }
-    }
-
-    /// Validate any options, resolve the native client via `get_client`, and send
-    /// the request in a single no-GVL call.
-    ///
-    /// # Errors
-    ///
-    /// Returns Ruby option validation errors before calling `get_client`,
-    /// followed by client resolution, `Wreq::ForkError`, `Wreq::InterruptError`,
-    /// or mapped `wreq` errors.
-    pub(super) fn send(
-        self,
-        ruby: &Ruby,
-        runtime: RuntimeHandle,
-        get_client: impl FnOnce() -> Result<Client, magnus::Error>,
-    ) -> Result<Response, magnus::Error> {
-        match self.options {
-            None => {
-                let client = get_client()?;
-                Self::execute(ruby, runtime, client, self.method, self.url, |b| b)
-            }
-            Some(hash) => {
-                Self::send_with_options(ruby, runtime, self.method, self.url, hash, get_client)
-            }
-        }
-    }
-
-    /// Fallback `scan_args` parser for unusual `(url, **options)` arities or types.
-    fn scan_url_args(method: Method, args: &[Value]) -> Result<Self, magnus::Error> {
-        let scanned = scan_args::<(String,), (), (), (), RHash, ()>(args)?;
-        Ok(Self::new(
-            method,
-            scanned.required.0,
-            Some(scanned.keywords),
-        ))
-    }
-
-    /// Fallback `scan_args` parser for unusual `(method, url, **options)` arities or types.
-    fn scan_method_args(args: &[Value]) -> Result<Self, magnus::Error> {
-        let scanned = scan_args::<(Obj<Method>, String), (), (), (), RHash, ()>(args)?;
-        Ok(Self::new(
-            *scanned.required.0,
-            scanned.required.1,
-            Some(scanned.keywords),
-        ))
-    }
-
-    /// Parse [`Request`] options, resolve the client, and apply options off the GVL.
-    fn send_with_options(
-        ruby: &Ruby,
-        runtime: RuntimeHandle,
-        method: Method,
-        url: String,
-        hash: RHash,
-        get_client: impl FnOnce() -> Result<Client, magnus::Error>,
-    ) -> Result<Response, magnus::Error> {
-        let request = Request::new(ruby, hash)?;
-        let client = get_client()?;
-        Self::execute(ruby, runtime, client, method, url, move |builder| {
-            request.apply_to(builder)
-        })
-    }
-
-    /// Build and send an HTTP request on `runtime` in a single no-GVL call.
-    fn execute(
-        ruby: &Ruby,
-        runtime: RuntimeHandle,
-        client: Client,
-        method: Method,
-        url: String,
-        configure: impl FnOnce(wreq::RequestBuilder) -> wreq::RequestBuilder,
-    ) -> Result<Response, magnus::Error> {
-        let response = runtime
-            .block_on_with(ruby, move || {
-                configure(client.request(method.into_ffi(), &url)).send()
-            })?
-            .map_err(|err| wreq_error(ruby, err))?;
-
-        Ok(Response::from_stream(response, runtime))
-    }
+    Ok(Response::from_stream(response, runtime))
 }

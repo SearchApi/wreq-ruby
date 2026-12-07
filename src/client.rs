@@ -14,10 +14,7 @@ use wreq::Proxy;
 
 use crate::{
     arch::{ProcessLocal, SUPPORTS_INTERFACE, SUPPORTS_TCP_USER_TIMEOUT},
-    client::{
-        req::{RedirectOptions, RequestCall},
-        resp::Response,
-    },
+    client::{req::Request, resp::Response},
     cookie::Jar,
     emulate::Emulation,
     error::wreq_error,
@@ -176,7 +173,14 @@ impl Builder {
                     .finish()
             },
             |builder| {
-                RedirectOptions::new(builder.allow_redirects, builder.max_redirects).validate(ruby)
+                Validator::new(ruby)
+                    .require_when_present(
+                        stringify!(max_redirects),
+                        builder.max_redirects.is_some(),
+                        builder.allow_redirects == Some(true),
+                        ":allow_redirects to be true",
+                    )
+                    .finish()
             },
         )
     }
@@ -254,11 +258,20 @@ impl Client {
 
             // Allow redirects options.
             apply_option!(set_if_some, builder, params.referer, referer);
-            if let Some(policy) =
-                RedirectOptions::new(params.allow_redirects, params.max_redirects.take())
-                    .into_policy()
-            {
-                builder = builder.redirect(policy);
+            match params.allow_redirects {
+                Some(false) => {
+                    builder = builder.redirect(wreq::redirect::Policy::none());
+                }
+                Some(true) => {
+                    builder = builder.redirect(
+                        params
+                            .max_redirects
+                            .take()
+                            .map(wreq::redirect::Policy::limited)
+                            .unwrap_or_default(),
+                    );
+                }
+                None => {}
             }
 
             // Cookie options.
@@ -405,7 +418,7 @@ impl Client {
         ruby: &Ruby,
         args: &[Value],
     ) -> Result<Response, magnus::Error> {
-        RequestCall::from_method_args(args)?
+        Request::from_method_args(args)?
             .send(ruby, RuntimeHandle::Default, || Self::default_client(ruby))
     }
 
@@ -418,7 +431,7 @@ impl Client {
         method: Method,
         args: &[Value],
     ) -> Result<Response, magnus::Error> {
-        RequestCall::from_url_args(method, args)?
+        Request::from_url_args(method, args)?
             .send(ruby, RuntimeHandle::Default, || Self::default_client(ruby))
     }
 
@@ -430,14 +443,14 @@ impl Client {
         method: Method,
         args: &[Value],
     ) -> Result<Response, magnus::Error> {
-        RequestCall::from_url_args(method, args)?
+        Request::from_url_args(method, args)?
             .send(ruby, self.runtime.clone(), || self.native_client(ruby))
     }
 
     /// Send a HTTP request.
     #[inline]
     pub fn request(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        RequestCall::from_method_args(args)?.send(ruby, rb_self.runtime.clone(), || {
+        Request::from_method_args(args)?.send(ruby, rb_self.runtime.clone(), || {
             rb_self.native_client(ruby)
         })
     }
