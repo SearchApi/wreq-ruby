@@ -98,8 +98,18 @@ impl BodySender {
             _ => return Err(closed_body_sender_error(ruby)),
         };
 
-        rt::block_on(ruby, tx.send(data.to_bytes()))?
-            .map_err(|err| body_sender_send_error(ruby, err))
+        let bytes = data.to_bytes();
+        // Preserve fork-safety contract: reject pushes in a child process that
+        // inherited an initialized parent runtime before taking the sync fast path.
+        rt::ensure_runtime_owner(ruby)?;
+        match tx.try_send(bytes) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(closed_body_sender_error(ruby)),
+            Err(mpsc::error::TrySendError::Full(bytes)) => {
+                rt::block_on(ruby, async move { tx.send(bytes).await })?
+                    .map_err(|err| body_sender_send_error(ruby, err))
+            }
+        }
     }
 
     /// Close the producing side while retaining the receiver and queued chunks.

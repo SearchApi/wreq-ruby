@@ -77,10 +77,10 @@ Ruby may call the unblock function, or UBF, when another thread interacts with
 the blocked thread. The UBF is a request to stop the native operation. It does
 not identify which Ruby exception, if any, is pending.
 
-The UBF in [`src/gvl.rs`](../src/gvl.rs) must only signal cancellation. It must
+The UBF in [`src/rt/gvl.rs`](../src/rt/gvl.rs) must only signal cancellation. It must
 not call Ruby APIs or raise an exception while the GVL is released. The request
 future returns its result as a Rust value. Only after the no-GVL call returns
-to the Ruby-owned thread with the GVL may [`src/rt.rs`](../src/rt.rs) map a
+to the Ruby-owned thread with the GVL may [`src/rt/gvl.rs`](../src/rt/gvl.rs) map a
 wreq-owned cancellation to the `Wreq::InterruptError` defined in
 [`src/error.rs`](../src/error.rs).
 

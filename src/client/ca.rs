@@ -4,7 +4,7 @@ use magnus::{Error, Ruby};
 use wreq::tls::trust::CertStore;
 
 use super::Builder;
-use crate::{error::argument_error, gvl};
+use crate::{error::argument_error, rt};
 
 pub(super) enum CaBundle {
     Replace(Vec<u8>),
@@ -50,6 +50,6 @@ impl CaBundle {
 }
 
 fn read_ca_file(ruby: &Ruby, path: PathBuf, option: &str) -> Result<Vec<u8>, Error> {
-    gvl::nogvl(|| fs::read(path))
+    rt::nogvl(|| fs::read(path))
         .map_err(|_| argument_error(ruby, format!("{option}: cannot read certificate file")))
 }

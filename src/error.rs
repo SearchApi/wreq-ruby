@@ -124,6 +124,14 @@ pub fn runtime_initialization_error(ruby: &Ruby, err: &std::io::Error) -> Magnus
     )
 }
 
+/// Map a Fiber wake-pipe setup failure to `IOError`.
+pub fn fiber_wake_pipe_error(ruby: &Ruby, err: &std::io::Error) -> MagnusError {
+    MagnusError::new(
+        ruby.exception_io_error(),
+        format!("failed to create fiber wake pipe: {err}"),
+    )
+}
+
 /// LocalJumpError for methods that require a Ruby block.
 pub fn no_block_given_error(ruby: &Ruby) -> MagnusError {
     MagnusError::new(ruby.exception_local_jump_error(), "no block given (yield)")
