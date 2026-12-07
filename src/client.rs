@@ -14,7 +14,10 @@ use wreq::Proxy;
 
 use crate::{
     arch::{ProcessLocal, SUPPORTS_INTERFACE, SUPPORTS_TCP_USER_TIMEOUT},
-    client::{req::execute_request, resp::Response},
+    client::{
+        req::{RedirectOptions, RequestCall},
+        resp::Response,
+    },
     cookie::Jar,
     emulate::Emulation,
     error::wreq_error,
@@ -173,14 +176,7 @@ impl Builder {
                     .finish()
             },
             |builder| {
-                Validator::new(ruby)
-                    .require_when_present(
-                        stringify!(max_redirects),
-                        builder.max_redirects.is_some(),
-                        builder.allow_redirects == Some(true),
-                        ":allow_redirects to be true",
-                    )
-                    .finish()
+                RedirectOptions::new(builder.allow_redirects, builder.max_redirects).validate(ruby)
             },
         )
     }
@@ -258,20 +254,11 @@ impl Client {
 
             // Allow redirects options.
             apply_option!(set_if_some, builder, params.referer, referer);
-            match params.allow_redirects {
-                Some(false) => {
-                    builder = builder.redirect(wreq::redirect::Policy::none());
-                }
-                Some(true) => {
-                    builder = builder.redirect(
-                        params
-                            .max_redirects
-                            .take()
-                            .map(wreq::redirect::Policy::limited)
-                            .unwrap_or_default(),
-                    );
-                }
-                None => {}
+            if let Some(policy) =
+                RedirectOptions::new(params.allow_redirects, params.max_redirects.take())
+                    .into_policy()
+            {
+                builder = builder.redirect(policy);
             }
 
             // Cookie options.
@@ -418,9 +405,8 @@ impl Client {
         ruby: &Ruby,
         args: &[Value],
     ) -> Result<Response, magnus::Error> {
-        let ((method, url), request) = extract_request!(ruby, args, (Obj<Method>, String));
-        let client = Self::default_client(ruby)?;
-        execute_request(ruby, RuntimeHandle::Default, client, *method, url, request)
+        RequestCall::from_method_args(args)?
+            .send(ruby, RuntimeHandle::Default, || Self::default_client(ruby))
     }
 
     /// Send a request with `method` through a newly built default client.
@@ -432,135 +418,76 @@ impl Client {
         method: Method,
         args: &[Value],
     ) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        let client = Self::default_client(ruby)?;
-        execute_request(ruby, RuntimeHandle::Default, client, method, url, request)
+        RequestCall::from_url_args(method, args)?
+            .send(ruby, RuntimeHandle::Default, || Self::default_client(ruby))
+    }
+
+    /// Send a request with a fixed HTTP method on this client.
+    #[inline]
+    fn execute(
+        &self,
+        ruby: &Ruby,
+        method: Method,
+        args: &[Value],
+    ) -> Result<Response, magnus::Error> {
+        RequestCall::from_url_args(method, args)?
+            .send(ruby, self.runtime.clone(), || self.native_client(ruby))
     }
 
     /// Send a HTTP request.
     #[inline]
     pub fn request(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((method, url), request) = extract_request!(ruby, args, (Obj<Method>, String));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            *method,
-            url,
-            request,
-        )
+        RequestCall::from_method_args(args)?.send(ruby, rb_self.runtime.clone(), || {
+            rb_self.native_client(ruby)
+        })
     }
 
     /// Send a GET request.
     #[inline]
     pub fn get(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            Method::GET,
-            url,
-            request,
-        )
+        rb_self.execute(ruby, Method::GET, args)
     }
 
     /// Send a POST request.
     #[inline]
     pub fn post(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            Method::POST,
-            url,
-            request,
-        )
+        rb_self.execute(ruby, Method::POST, args)
     }
 
     /// Send a PUT request.
     #[inline]
     pub fn put(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            Method::PUT,
-            url,
-            request,
-        )
+        rb_self.execute(ruby, Method::PUT, args)
     }
 
     /// Send a DELETE request.
     #[inline]
     pub fn delete(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            Method::DELETE,
-            url,
-            request,
-        )
+        rb_self.execute(ruby, Method::DELETE, args)
     }
 
     /// Send a HEAD request.
     #[inline]
     pub fn head(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            Method::HEAD,
-            url,
-            request,
-        )
+        rb_self.execute(ruby, Method::HEAD, args)
     }
 
     /// Send an OPTIONS request.
     #[inline]
     pub fn options(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            Method::OPTIONS,
-            url,
-            request,
-        )
+        rb_self.execute(ruby, Method::OPTIONS, args)
     }
 
     /// Send a TRACE request.
     #[inline]
     pub fn trace(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            Method::TRACE,
-            url,
-            request,
-        )
+        rb_self.execute(ruby, Method::TRACE, args)
     }
 
     /// Send a PATCH request.
     #[inline]
     pub fn patch(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        let ((url,), request) = extract_request!(ruby, args, (String,));
-        execute_request(
-            ruby,
-            rb_self.runtime.clone(),
-            rb_self.native_client(ruby)?,
-            Method::PATCH,
-            url,
-            request,
-        )
+        rb_self.execute(ruby, Method::PATCH, args)
     }
 }
 
