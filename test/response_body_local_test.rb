@@ -15,21 +15,26 @@ class ResponseBodyLocalTest < Minitest::Test
       assert_equal "empty", response.headers["x-test"]
       assert_equal "", response.bytes
       assert_equal "", response.text
+      buffered_chunks = []
+      assert_nil response.chunks { |chunk| buffered_chunks << chunk }
+      assert_empty buffered_chunks
       assert_raises(Wreq::DecodingError) { response.json }
       assert_equal 204, response.code
       assert_equal url, response.url
     end
 
     with_http_server(raw) do |url|
-      response = Wreq.get(url)
       chunks = []
-      response.chunks { |chunk| chunks << chunk }
+      status = Wreq.get(url) do |response|
+        response.chunks { |chunk| chunks << chunk }
+        response.code
+      end
       assert_empty chunks
-      assert_equal 204, response.code
+      assert_equal 204, status
     end
   end
 
-  def test_reusable_body_preserves_metadata_and_survives_chunks_error
+  def test_reusable_buffered_body_preserves_metadata_and_yields_to_chunks
     body = '{"id":42,"name":"ok"}'
     raw = [
       "HTTP/1.1 200 OK",
@@ -43,6 +48,16 @@ class ResponseBodyLocalTest < Minitest::Test
 
     with_http_server(raw) do |url|
       response = Wreq.get(url)
+      assert_raises(LocalJumpError) { response.chunks }
+
+      # Non-block requests eagerly buffer the body before returning. Calling
+      # chunks on a buffered response yields the buffered bytes once (binary)
+      # without discarding them, matching Net::HTTP#read_body.
+      first_chunks = []
+      assert_nil response.chunks { |chunk| first_chunks << chunk }
+      assert_equal [body.b], first_chunks
+      assert_equal Encoding::ASCII_8BIT, first_chunks.first.encoding
+
       assert_equal body.bytesize, response.content_length
       assert_equal body.b, response.bytes
       assert_equal Encoding::ASCII_8BIT, response.bytes.encoding
@@ -50,9 +65,9 @@ class ResponseBodyLocalTest < Minitest::Test
       assert_equal Encoding::UTF_8, response.text.encoding
       assert_equal({"id" => 42, "name" => "ok"}, response.json)
 
-      # Attempting to stream an already buffered response raises MemoryError
-      # without discarding the cached bytes.
-      assert_raises(Wreq::MemoryError) { response.chunks { |_chunk| } }
+      second_chunks = []
+      assert_nil response.chunks { |chunk| second_chunks << chunk }
+      assert_equal [body.b], second_chunks
       assert_equal body.b, response.bytes
       assert_equal body.bytesize, response.content_length
       assert_equal 200, response.code
@@ -70,30 +85,162 @@ class ResponseBodyLocalTest < Minitest::Test
     with_chunked_server(server_chunks) do |url|
       with_http_server(nested_raw) do |nested_url|
         client = Wreq::Client.new
-        response = client.get(url)
         collected = []
         nested_body = nil
+        escaped = nil
 
-        response.chunks do |chunk|
-          assert_equal 200, response.code
-          assert_equal url, response.url
-          collected << chunk
-          if collected.size == 1
-            nested_body = client.get(nested_url).text
-            break
+        result = client.get(url) do |response|
+          escaped = response
+          response.chunks do |chunk|
+            assert_equal 200, response.code
+            assert_equal url, response.url
+            collected << chunk
+            if collected.size == 1
+              nested_body = client.get(nested_url).text
+              break
+            end
           end
+          :streamed
         end
 
+        assert_equal :streamed, result
         assert_equal ["first-"], collected
         assert_equal "nested", nested_body
-        assert_equal 200, response.code
-        assert_raises(Wreq::MemoryError) { response.bytes }
-        assert_raises(Wreq::MemoryError) { response.chunks { |_c| } }
+        assert_equal 200, escaped.code
+        assert_raises(Wreq::MemoryError) { escaped.bytes }
+        assert_raises(Wreq::MemoryError) { escaped.chunks { |_c| } }
       end
     end
   end
 
-  def test_close_drops_stream_and_preserves_metadata
+  def test_default_buffered_request_raises_on_truncated_body
+    raw = [
+      "HTTP/1.1 200 OK",
+      "Content-Type: text/plain",
+      "Transfer-Encoding: chunked",
+      "Connection: close",
+      "",
+      "5",
+      "hello",
+      "A",
+      "short"
+    ].join("\r\n")
+
+    with_http_server(raw) do |url|
+      assert_raises(Wreq::BodyError, Wreq::ConnectionResetError, Wreq::DecodingError) do
+        Wreq.get(url)
+      end
+    end
+  end
+
+  def test_block_auto_closes_unconsumed_stream_and_preserves_metadata
+    raw = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Keep: yes\r\nConnection: close\r\n\r\nhello"
+
+    with_http_server(raw) do |url|
+      escaped = nil
+      result = Wreq.get(url) do |response|
+        escaped = response
+        GC.start(full_mark: true, immediate_sweep: true)
+        [response.code, response.headers["x-keep"]]
+      end
+
+      assert_equal [200, "yes"], result
+      assert_equal 200, escaped.code
+      assert_equal 5, escaped.content_length
+      assert_equal "yes", escaped.headers["x-keep"]
+      assert_raises(Wreq::MemoryError) { escaped.bytes }
+      assert_raises(Wreq::MemoryError) { escaped.text }
+      assert_raises(Wreq::MemoryError) { escaped.chunks { |_c| } }
+    end
+  end
+
+  def test_block_auto_closes_unconsumed_stream_on_break_return_and_raise
+    raw = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+
+    with_http_server(raw) do |url|
+      escaped = nil
+      result = Wreq.get(url) do |response|
+        escaped = response
+        break :early
+      end
+
+      assert_equal :early, result
+      assert_equal 200, escaped.code
+      assert_equal 5, escaped.content_length
+      assert_raises(Wreq::MemoryError) { escaped.bytes }
+    end
+
+    with_http_server(raw) do |url|
+      escaped = nil
+      returned = lambda do
+        Wreq.get(url) do |response|
+          escaped = response
+          return :returned
+        end
+      end.call
+
+      assert_equal :returned, returned
+      assert_equal 200, escaped.code
+      assert_raises(Wreq::MemoryError) { escaped.bytes }
+    end
+
+    with_http_server(raw) do |url|
+      escaped = nil
+      error = assert_raises(RuntimeError) do
+        Wreq.get(url) do |response|
+          escaped = response
+          raise "block boom"
+        end
+      end
+
+      assert_equal "block boom", error.message
+      assert_equal 200, escaped.code
+      assert_raises(Wreq::MemoryError) { escaped.bytes }
+    end
+
+    with_http_server(raw) do |url|
+      escaped = nil
+      error = assert_raises(Interrupt) do
+        Wreq.get(url) do |response|
+          escaped = response
+          raise Interrupt, "block interrupt"
+        end
+      end
+
+      assert_equal "block interrupt", error.message
+      assert_equal 200, escaped.code
+      assert_raises(Wreq::MemoryError) { escaped.bytes }
+    end
+  end
+
+  def test_block_buffered_body_remains_readable_and_request_methods_yield
+    raw = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+
+    with_http_server(raw) do |url|
+      response = Wreq.request(Wreq::Method::GET, url) do |resp|
+        assert_equal "hello", resp.text
+        resp
+      end
+
+      assert_equal "hello", response.text
+      assert_equal "hello".b, response.bytes
+      assert_equal 5, response.content_length
+    end
+
+    with_http_server(raw) do |url|
+      client = Wreq::Client.new
+      streamed = "".b
+      code = client.request(Wreq::Method::GET, url) do |resp|
+        resp.chunks { |chunk| streamed << chunk }
+        resp.code
+      end
+
+      assert_equal 200, code
+      assert_equal "hello".b, streamed
+    end
+  end
+
+  def test_close_drops_buffered_and_streaming_bodies_while_preserving_metadata
     raw = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Keep: yes\r\nConnection: close\r\n\r\nhello"
 
     with_http_server(raw) do |url|
@@ -106,6 +253,20 @@ class ResponseBodyLocalTest < Minitest::Test
       assert_equal "yes", response.headers["x-keep"]
       assert_raises(Wreq::MemoryError) { response.bytes }
       assert_raises(Wreq::MemoryError) { response.text }
+      assert_raises(Wreq::MemoryError) { response.chunks { |_c| } }
+    end
+
+    with_http_server(raw) do |url|
+      Wreq.get(url) do |response|
+        response.close
+        response.close
+
+        assert_equal 200, response.code
+        assert_equal 5, response.content_length
+        assert_equal "yes", response.headers["x-keep"]
+        assert_raises(Wreq::MemoryError) { response.bytes }
+        assert_raises(Wreq::MemoryError) { response.chunks { |_c| } }
+      end
     end
   end
 
@@ -132,9 +293,10 @@ class ResponseBodyLocalTest < Minitest::Test
     end
 
     with_http_server(raw) do |url|
-      response = Wreq.get(url)
       streamed = "".b
-      response.chunks { |chunk| streamed << chunk }
+      Wreq.get(url) do |response|
+        response.chunks { |chunk| streamed << chunk }
+      end
       assert_equal plain.b, streamed
     end
   end

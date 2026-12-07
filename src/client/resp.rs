@@ -103,7 +103,7 @@ fn split_response_body(response: wreq::Response) -> (wreq::Response, wreq::Body)
 }
 
 impl Response {
-    /// Wrap a received `wreq::Response` without eagerly extracting metadata fields.
+    /// Wrap a received `wreq::Response` with a live streaming body.
     pub(crate) fn from_stream(response: wreq::Response, runtime: RuntimeHandle) -> Self {
         Response(ProcessLocal::new(ResponseInner {
             runtime,
@@ -113,6 +113,46 @@ impl Response {
                 body: BodyState::Stream,
             }),
         }))
+    }
+
+    /// Wrap a received `wreq::Response` whose body has already been collected.
+    pub(crate) fn from_buffered(
+        response: wreq::Response,
+        content_length: Option<u64>,
+        bytes: Bytes,
+        runtime: RuntimeHandle,
+    ) -> Self {
+        Response(ProcessLocal::new(ResponseInner {
+            runtime,
+            state: RefCell::new(ResponseState {
+                response: Some(response),
+                content_length: Some(content_length),
+                body: BodyState::Buffered(bytes),
+            }),
+        }))
+    }
+
+    /// Close any unconsumed streaming body when a request block exits.
+    ///
+    /// Leaves already-buffered or already-consumed responses intact, and skips
+    /// `nogvl` when unwinding from a block exception, `break`, `return`, or
+    /// thread termination.
+    pub(crate) fn close_after_block(&self, ruby: &Ruby, allow_nogvl: bool) {
+        let Ok(inner) = self.0.get(ruby) else {
+            return;
+        };
+        let body = inner
+            .state
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut state| state.detach_body());
+        if let Some(body) = body {
+            if allow_nogvl {
+                gvl::nogvl(move || drop(body));
+            } else {
+                drop(body);
+            }
+        }
     }
 
     /// Borrow shared response state without panicking if re-entered.
@@ -152,8 +192,9 @@ impl Response {
         };
 
         if response.is_end_stream() {
+            let (meta, _drained_body) = split_response_body(response);
             let mut state = Self::borrow_state_mut(ruby, inner)?;
-            state.response = Some(response);
+            state.response = Some(meta);
             state.body = BodyState::Buffered(Bytes::new());
             return Ok(Bytes::new());
         }
@@ -164,35 +205,25 @@ impl Response {
                 .map(Collected::to_bytes)
         });
 
+        let (meta, _drained_body) = split_response_body(response);
         match result {
             Ok(Ok(bytes)) => {
                 let mut state = Self::borrow_state_mut(ruby, inner)?;
-                state.response = Some(response);
+                state.response = Some(meta);
                 state.body = BodyState::Buffered(bytes.clone());
                 Ok(bytes)
             }
             Ok(Err(err)) => {
-                let (meta, _unread_body) = split_response_body(response);
                 Self::borrow_state_mut(ruby, inner)?.response = Some(meta);
                 Err(wreq_error(ruby, err))
             }
             Err(interrupt) => {
                 // Propagate interruption without re-entering `nogvl`; dropping the
                 // detached body cancels any remaining stream while restoring metadata.
-                let (meta, _unread_body) = split_response_body(response);
                 Self::borrow_state_mut(ruby, inner)?.response = Some(meta);
                 Err(interrupt)
             }
         }
-    }
-
-    /// Detach the unbuffered response stream for one-shot `chunks` iteration.
-    ///
-    /// Leaves `Buffered` bodies intact while reporting `Wreq::MemoryError`.
-    fn take_stream(&self, ruby: &Ruby, inner: &ResponseInner) -> Result<wreq::Body, Error> {
-        Self::borrow_state_mut(ruby, inner)?
-            .detach_body()
-            .ok_or_else(|| memory_error(ruby))
     }
 }
 
@@ -389,31 +420,58 @@ impl Response {
 
     /// Yield response body chunks to the given Ruby block.
     ///
+    /// On a streaming response (inside a request block), consumes the live body
+    /// stream frame-by-frame without buffering. On a buffered response, yields
+    /// the buffered bytes once if non-empty without discarding them.
+    ///
     /// # Errors
     ///
     /// Returns `LocalJumpError` when called without a block, `Wreq::ForkError`,
-    /// `Wreq::MemoryError` if the body was already consumed or buffered,
+    /// `Wreq::MemoryError` if the body was already streamed or closed,
     /// `Wreq::InterruptError`, or the mapped `wreq` body error.
     pub fn chunks(ruby: &Ruby, rb_self: &Self) -> Result<(), Error> {
+        enum Source {
+            Buffered(Bytes),
+            Stream(wreq::Body),
+        }
+
         if !ruby.block_given() {
             return Err(no_block_given_error(ruby));
         }
 
         let inner = rb_self.0.get(ruby)?;
-        let mut body = rb_self.take_stream(ruby, inner)?;
+        let source = {
+            let mut state = Self::borrow_state_mut(ruby, inner)?;
+            match &state.body {
+                BodyState::Buffered(bytes) => Source::Buffered(bytes.clone()),
+                BodyState::Stream => {
+                    Source::Stream(state.detach_body().ok_or_else(|| memory_error(ruby))?)
+                }
+                BodyState::Consumed => return Err(memory_error(ruby)),
+            }
+        };
 
-        while !body.is_end_stream() {
-            let Some(chunk) = inner
-                .runtime
-                .block_on(ruby, next_data_chunk(&mut body))?
-                .transpose()
-                .map_err(|err| wreq_error(ruby, err))?
-            else {
-                break;
-            };
-            // Propagate block exceptions or `break` jumps directly without re-entering
-            // `nogvl`; dropping `body` on unwind releases the stream safely.
-            let _: Value = ruby.yield_value(chunk)?;
+        match source {
+            Source::Buffered(bytes) => {
+                if !bytes.is_empty() {
+                    let _: Value = ruby.yield_value(bytes)?;
+                }
+            }
+            Source::Stream(mut body) => {
+                while !body.is_end_stream() {
+                    let Some(chunk) = inner
+                        .runtime
+                        .block_on(ruby, next_data_chunk(&mut body))?
+                        .transpose()
+                        .map_err(|err| wreq_error(ruby, err))?
+                    else {
+                        break;
+                    };
+                    // Propagate block exceptions or `break` jumps directly without re-entering
+                    // `nogvl`; dropping `body` on unwind releases the stream safely.
+                    let _: Value = ruby.yield_value(chunk)?;
+                }
+            }
         }
 
         Ok(())
@@ -443,6 +501,22 @@ impl Response {
         }
         Ok(())
     }
+}
+
+/// Collect a `wreq::Response` body in place and drop its drained body wrapper
+/// (releasing timeout timers and decoder buffers) while preserving metadata.
+pub(crate) async fn collect_response(
+    mut response: wreq::Response,
+) -> wreq::Result<(wreq::Response, Option<u64>, Bytes)> {
+    let content_length = response.content_length();
+    let bytes = if response.is_end_stream() {
+        Bytes::new()
+    } else {
+        BodyExt::collect(&mut response).await?.to_bytes()
+    };
+    let (meta, drained_body) = split_response_body(response);
+    drop(drained_body);
+    Ok((meta, content_length, bytes))
 }
 
 /// Resolve response text encoding matching `wreq::Response::text_with_charset`.

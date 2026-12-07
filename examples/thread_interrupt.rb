@@ -57,21 +57,21 @@ results << test_interrupt("Connect + timeout") {
   end
 }
 
-# Test 3: Body reading phase (slow drip endpoint)
+# Test 3: Body reading phase (slow drip endpoint, buffered by default)
 results << test_interrupt("Body reading") {
-  resp = Wreq.get(SLOW_BODY_URL)
   begin
-    resp.text
+    Wreq.get(SLOW_BODY_URL)
   rescue
     nil
   end
 }
 
-# Test 4: Body streaming phase
+# Test 4: Body streaming phase (block form)
 results << test_interrupt("Body streaming") {
-  resp = Wreq.get(SLOW_BODY_URL)
   begin
-    resp.chunks { |chunk| chunk }
+    Wreq.get(SLOW_BODY_URL) do |resp|
+      resp.chunks { |chunk| chunk }
+    end
   rescue
     nil
   end

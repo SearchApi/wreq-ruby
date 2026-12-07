@@ -25,13 +25,14 @@ class StreamTest < Minitest::Test
 
   def test_response_body_chunks_stream
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/5")
     chunks = []
 
-    resp.chunks do |chunk|
-      chunks << chunk
-      assert_kind_of String, chunk, "Each yielded chunk must be a String"
-      assert_match(/\{.*\}/, chunk)
+    client.get("#{HTTPBIN_URL}/stream/5") do |resp|
+      resp.chunks do |chunk|
+        chunks << chunk
+        assert_kind_of String, chunk, "Each yielded chunk must be a String"
+        assert_match(/\{.*\}/, chunk)
+      end
     end
 
     assert_equal 5, chunks.size, "Should yield exactly 5 chunks from /stream/5"
@@ -39,23 +40,25 @@ class StreamTest < Minitest::Test
 
   def test_chunks_yields_binary_encoding
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/3")
 
-    resp.chunks do |chunk|
-      assert chunk.encoding == Encoding::BINARY || chunk.encoding == Encoding::ASCII_8BIT,
-        "Chunk should have binary encoding, got #{chunk.encoding}"
+    client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+      resp.chunks do |chunk|
+        assert chunk.encoding == Encoding::BINARY || chunk.encoding == Encoding::ASCII_8BIT,
+          "Chunk should have binary encoding, got #{chunk.encoding}"
+      end
     end
   end
 
   def test_chunks_with_single_chunk_body
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/bytes/1024")
     chunk_count = 0
     total_bytes = 0
 
-    resp.chunks do |chunk|
-      chunk_count += 1
-      total_bytes += chunk.bytesize
+    client.get("#{HTTPBIN_URL}/bytes/1024") do |resp|
+      resp.chunks do |chunk|
+        chunk_count += 1
+        total_bytes += chunk.bytesize
+      end
     end
 
     assert chunk_count >= 1, "Should yield at least one chunk"
@@ -64,20 +67,22 @@ class StreamTest < Minitest::Test
 
   def test_chunks_returns_nil
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/3")
 
-    result = resp.chunks { |_chunk| :processing }
+    result = client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+      resp.chunks { |_chunk| :processing }
+    end
 
     assert_nil result, "chunks should return nil after completion"
   end
 
   def test_chunks_with_empty_body
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/status/204")
     chunk_count = 0
 
-    resp.chunks do |_chunk|
-      chunk_count += 1
+    client.get("#{HTTPBIN_URL}/status/204") do |resp|
+      resp.chunks do |_chunk|
+        chunk_count += 1
+      end
     end
 
     assert_equal 0, chunk_count, "No chunks should be yielded for empty 204 response"
@@ -85,36 +90,38 @@ class StreamTest < Minitest::Test
 
   def test_chunks_without_block_raises_error
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/3")
 
-    assert_raises(LocalJumpError) do
-      resp.chunks
+    client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+      assert_raises(LocalJumpError) do
+        resp.chunks
+      end
     end
   end
 
   def test_other_threads_run_during_streaming
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/drip?duration=3&numbytes=3&delay=1")
 
-    counter = 0
-    tick_thread = Thread.new do
-      30.times do
-        counter += 1
-        sleep 0.1
+    client.get("#{HTTPBIN_URL}/drip?duration=3&numbytes=3&delay=1") do |resp|
+      counter = 0
+      tick_thread = Thread.new do
+        30.times do
+          counter += 1
+          sleep 0.1
+        end
       end
+
+      chunks_received = 0
+      resp.chunks do |_chunk|
+        chunks_received += 1
+      end
+
+      tick_thread.join(10)
+
+      assert counter > 5,
+        "Counter only reached #{counter} - other threads may not be running during streaming. " \
+        "GVL should be released during I/O waits."
+      assert chunks_received >= 1, "Should have received at least one chunk"
     end
-
-    chunks_received = 0
-    resp.chunks do |_chunk|
-      chunks_received += 1
-    end
-
-    tick_thread.join(10)
-
-    assert counter > 5,
-      "Counter only reached #{counter} - other threads may not be running during streaming. " \
-      "GVL should be released during I/O waits."
-    assert chunks_received >= 1, "Should have received at least one chunk"
   end
 
   def test_multiple_concurrent_streams
@@ -123,17 +130,19 @@ class StreamTest < Minitest::Test
     done = {}
 
     t1 = Thread.new do
-      resp = client.get("#{HTTPBIN_URL}/stream/3")
       chunks = []
-      resp.chunks { |chunk| chunks << chunk }
+      client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+        resp.chunks { |chunk| chunks << chunk }
+      end
       results[:t1] = chunks.size
       done[:t1] = true
     end
 
     t2 = Thread.new do
-      resp = client.get("#{HTTPBIN_URL}/stream/3")
       chunks = []
-      resp.chunks { |chunk| chunks << chunk }
+      client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+        resp.chunks { |chunk| chunks << chunk }
+      end
       results[:t2] = chunks.size
       done[:t2] = true
     end
@@ -228,8 +237,9 @@ class StreamTest < Minitest::Test
   def test_thread_interrupt_body_streaming
     url = "#{HTTPBIN_URL}/drip?duration=5&numbytes=5"
     thread = Thread.new do
-      resp = Wreq.get(url)
-      resp.chunks { |chunk| chunk }
+      Wreq.get(url) do |resp|
+        resp.chunks { |chunk| chunk }
+      end
     rescue => _
     end
 
@@ -243,9 +253,10 @@ class StreamTest < Minitest::Test
   def test_thread_interrupt_during_slow_stream_with_block_processing
     url = "#{HTTPBIN_URL}/drip?duration=5&numbytes=5&delay=1"
     thread = Thread.new do
-      resp = Wreq.get(url)
-      resp.chunks do |_chunk|
-        sleep 0.5
+      Wreq.get(url) do |resp|
+        resp.chunks do |_chunk|
+          sleep 0.5
+        end
       end
     rescue => _
     end
@@ -261,9 +272,10 @@ class StreamTest < Minitest::Test
     client = Wreq::Client.new
 
     with_truncated_chunked_response do |url|
-      resp = client.get(url)
       error = assert_raises(Wreq::BodyError, Wreq::ConnectionResetError, Wreq::DecodingError) do
-        resp.chunks do |_chunk|
+        client.get(url) do |resp|
+          resp.chunks do |_chunk|
+          end
         end
       end
 
@@ -273,14 +285,15 @@ class StreamTest < Minitest::Test
 
   def test_exception_in_block_propagates
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/5")
     error_raised = false
     chunks_before_error = 0
 
     begin
-      resp.chunks do |_chunk|
-        chunks_before_error += 1
-        raise "intentional error in block" if chunks_before_error == 2
+      client.get("#{HTTPBIN_URL}/stream/5") do |resp|
+        resp.chunks do |_chunk|
+          chunks_before_error += 1
+          raise "intentional error in block" if chunks_before_error == 2
+        end
       end
     rescue RuntimeError => e
       error_raised = true
@@ -293,16 +306,18 @@ class StreamTest < Minitest::Test
 
   def test_chunks_called_twice_raises_error
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/3")
-    resp.chunks { |_chunk| }
     error_raised = false
 
-    begin
+    client.get("#{HTTPBIN_URL}/stream/3") do |resp|
       resp.chunks { |_chunk| }
-    rescue => e
-      error_raised = true
-      assert_instance_of Wreq::MemoryError, e,
-        "Second chunks call should raise MemoryError, got #{e.class}: #{e.message}"
+
+      begin
+        resp.chunks { |_chunk| }
+      rescue => e
+        error_raised = true
+        assert_instance_of Wreq::MemoryError, e,
+          "Second chunks call should raise MemoryError, got #{e.class}: #{e.message}"
+      end
     end
 
     assert error_raised, "Second chunks call should raise an error"
@@ -310,16 +325,18 @@ class StreamTest < Minitest::Test
 
   def test_text_after_chunks_raises_error
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/3")
-    resp.chunks { |_chunk| }
     error_raised = false
 
-    begin
-      resp.text
-    rescue => e
-      error_raised = true
-      assert_instance_of Wreq::MemoryError, e,
-        "Calling text after chunks should raise MemoryError, got #{e.class}: #{e.message}"
+    client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+      resp.chunks { |_chunk| }
+
+      begin
+        resp.text
+      rescue => e
+        error_raised = true
+        assert_instance_of Wreq::MemoryError, e,
+          "Calling text after chunks should raise MemoryError, got #{e.class}: #{e.message}"
+      end
     end
 
     assert error_raised, "Calling text after chunks should raise an error"
@@ -330,10 +347,11 @@ class StreamTest < Minitest::Test
     resp_full = client.get("#{HTTPBIN_URL}/bytes/4096")
     full_bytes = resp_full.bytes
 
-    resp_stream = client.get("#{HTTPBIN_URL}/bytes/4096")
     streamed_bytes = "".b
-    resp_stream.chunks do |chunk|
-      streamed_bytes << chunk
+    client.get("#{HTTPBIN_URL}/bytes/4096") do |resp_stream|
+      resp_stream.chunks do |chunk|
+        streamed_bytes << chunk
+      end
     end
 
     assert_equal full_bytes.bytesize, streamed_bytes.bytesize,
@@ -342,11 +360,12 @@ class StreamTest < Minitest::Test
 
   def test_chunks_json_stream_content
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/5")
     chunks = []
 
-    resp.chunks do |chunk|
-      chunks << chunk
+    client.get("#{HTTPBIN_URL}/stream/5") do |resp|
+      resp.chunks do |chunk|
+        chunks << chunk
+      end
     end
 
     chunks.each_with_index do |chunk, i|
@@ -357,13 +376,14 @@ class StreamTest < Minitest::Test
 
   def test_block_not_garbage_collected_during_streaming
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/3")
     chunks_received = 0
 
-    resp.chunks do |_chunk|
-      chunks_received += 1
-      GC.start
-      GC.start
+    client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+      resp.chunks do |_chunk|
+        chunks_received += 1
+        GC.start
+        GC.start
+      end
     end
 
     assert_equal 3, chunks_received,
@@ -372,18 +392,20 @@ class StreamTest < Minitest::Test
 
   def test_close_after_streaming
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/3")
 
-    resp.chunks { |_chunk| }
-    resp.close
+    client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+      resp.chunks { |_chunk| }
+      resp.close
+    end
   end
 
   def test_chunks_via_module_method
-    resp = Wreq.get("#{HTTPBIN_URL}/stream/3")
     chunks = []
 
-    resp.chunks do |chunk|
-      chunks << chunk
+    Wreq.get("#{HTTPBIN_URL}/stream/3") do |resp|
+      resp.chunks do |chunk|
+        chunks << chunk
+      end
     end
 
     assert_equal 3, chunks.size, "Module-level Wreq.get + chunks should work"
@@ -391,11 +413,12 @@ class StreamTest < Minitest::Test
 
   def test_chunks_via_client_instance
     client = Wreq::Client.new
-    resp = client.get("#{HTTPBIN_URL}/stream/3")
     chunks = []
 
-    resp.chunks do |chunk|
-      chunks << chunk
+    client.get("#{HTTPBIN_URL}/stream/3") do |resp|
+      resp.chunks do |chunk|
+        chunks << chunk
+      end
     end
 
     assert_equal 3, chunks.size, "Client instance get + chunks should work"

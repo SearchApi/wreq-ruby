@@ -56,6 +56,12 @@ unless defined?(Wreq)
     # raise ArgumentError. Known values retain the error class from their Ruby
     # or native conversion, such as TypeError or Wreq::BuilderError. Validation
     # finishes before network I/O.
+    #
+    # Without a block, each request eagerly buffers the full response body in
+    # memory before returning a {Wreq::Response}. With a block, the request
+    # yields a streaming {Wreq::Response} after headers arrive (recommended for
+    # large or unbounded bodies), automatically closes any unconsumed stream on
+    # block exit, and returns the block's value.
 
     # Send an HTTP request.
     #
@@ -85,7 +91,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
@@ -119,7 +129,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
@@ -153,7 +167,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
@@ -187,7 +205,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
@@ -221,7 +243,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
@@ -255,7 +281,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
@@ -289,7 +319,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
@@ -323,7 +357,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
@@ -357,7 +395,11 @@ unless defined?(Wreq)
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
-    # @return [Wreq::Response] HTTP response
+    # @yield [response] Optional block receiving a streaming response; any
+    #   unconsumed stream is closed automatically when the block exits
+    # @yieldparam response [Wreq::Response] Streaming HTTP response
+    # @return [Wreq::Response, Object] Buffered HTTP response, or the block's
+    #   return value when a block is given
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime
