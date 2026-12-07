@@ -37,8 +37,8 @@ struct ResponseInner {
 /// than eagerly extracted when the response is constructed.
 struct ResponseState {
     /// Underlying native response retaining metadata (and the live body while
-    /// `body` is [`BodyState::Stream`]). Only `None` transiently while an in-place
-    /// body read is awaiting without the GVL.
+    /// `body` is [`BodyState::Stream`]). Only absent inside `detach_body`
+    /// while the GVL and the mutable state borrow are held.
     response: Option<wreq::Response>,
     /// Captured before draining or detaching the live body so `content_length`
     /// stays stable after reading, streaming, or closing the body.
@@ -72,34 +72,20 @@ impl ResponseState {
         }
     }
 
-    /// Take the live `wreq::Response` out for in-place `BodyExt::collect` without
-    /// re-boxing `wreq::Body` through `HttpResponse::from`.
-    fn take_live_response(&mut self) -> Option<wreq::Response> {
+    /// Leave metadata in place before releasing the GVL. Ruby can deliver a
+    /// pending interrupt before the native wait returns to its caller.
+    fn detach_body(&mut self) -> Option<wreq::Body> {
         if !matches!(self.body, BodyState::Stream) {
             return None;
         }
         let response = self.response.take()?;
         self.content_length = Some(response.content_length());
+        let mut response = HttpResponse::from(response);
+        let body = std::mem::take(response.body_mut());
+        self.response = Some(wreq::Response::from(response));
         self.body = BodyState::Consumed;
-        Some(response)
-    }
-
-    /// Detach the live `wreq::Body` for streaming (`chunks`) or `close`, immediately
-    /// restoring the bodyless metadata response so callers can keep inspecting
-    /// status, headers, URL, addresses, and TLS info while streaming.
-    fn detach_body(&mut self) -> Option<wreq::Body> {
-        let response = self.take_live_response()?;
-        let (meta, body) = split_response_body(response);
-        self.response = Some(meta);
         Some(body)
     }
-}
-
-/// Split a `wreq::Response` into a bodyless metadata shell and its owned `wreq::Body`.
-fn split_response_body(response: wreq::Response) -> (wreq::Response, wreq::Body) {
-    let (parts, body) = HttpResponse::from(response).into_parts();
-    let meta = wreq::Response::from(HttpResponse::from_parts(parts, wreq::Body::default()));
-    (meta, body)
 }
 
 impl Response {
@@ -135,55 +121,34 @@ impl Response {
 
     /// Ensure the response body is buffered and return a cheap `Bytes` handle.
     ///
-    /// Drains the live `wreq::Response` directly via its `http_body::Body` impl
-    /// without re-boxing through `HttpResponse::from`. Because the async future
-    /// borrows `&mut response`, metadata can always be restored cleanly even if
-    /// reading fails or is interrupted.
+    /// The future owns the detached body. Only a successful read replaces
+    /// `Consumed` with cached bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Wreq::MemoryError` for an unavailable body, or propagates
+    /// cancellation and transport errors without discarding metadata.
     fn collect_bytes(&self, ruby: &Ruby, inner: &ResponseInner) -> Result<Bytes, Error> {
-        let mut response = {
+        let body = {
             let mut state = Self::borrow_state_mut(ruby, inner)?;
-            match &state.body {
-                BodyState::Buffered(bytes) => return Ok(bytes.clone()),
-                BodyState::Consumed => return Err(memory_error(ruby)),
-                BodyState::Stream => state
-                    .take_live_response()
-                    .ok_or_else(|| memory_error(ruby))?,
+            if let BodyState::Buffered(bytes) = &state.body {
+                return Ok(bytes.clone());
             }
+            state.detach_body().ok_or_else(|| memory_error(ruby))?
         };
 
-        if response.is_end_stream() {
-            let mut state = Self::borrow_state_mut(ruby, inner)?;
-            state.response = Some(response);
-            state.body = BodyState::Buffered(Bytes::new());
-            return Ok(Bytes::new());
-        }
-
-        let result = inner.runtime.block_on(ruby, async {
-            BodyExt::collect(&mut response)
-                .await
-                .map(Collected::to_bytes)
-        });
-
-        match result {
-            Ok(Ok(bytes)) => {
-                let mut state = Self::borrow_state_mut(ruby, inner)?;
-                state.response = Some(response);
-                state.body = BodyState::Buffered(bytes.clone());
-                Ok(bytes)
-            }
-            Ok(Err(err)) => {
-                let (meta, _unread_body) = split_response_body(response);
-                Self::borrow_state_mut(ruby, inner)?.response = Some(meta);
-                Err(wreq_error(ruby, err))
-            }
-            Err(interrupt) => {
-                // Propagate interruption without re-entering `nogvl`; dropping the
-                // detached body cancels any remaining stream while restoring metadata.
-                let (meta, _unread_body) = split_response_body(response);
-                Self::borrow_state_mut(ruby, inner)?.response = Some(meta);
-                Err(interrupt)
-            }
-        }
+        let bytes = if body.is_end_stream() {
+            Bytes::new()
+        } else {
+            inner
+                .runtime
+                .block_on(ruby, async move {
+                    body.collect().await.map(Collected::to_bytes)
+                })?
+                .map_err(|err| wreq_error(ruby, err))?
+        };
+        Self::borrow_state_mut(ruby, inner)?.body = BodyState::Buffered(bytes.clone());
+        Ok(bytes)
     }
 
     /// Detach the unbuffered response stream for one-shot `chunks` iteration.

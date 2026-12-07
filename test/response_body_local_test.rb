@@ -3,9 +3,47 @@
 require "test_helper"
 require "socket"
 require "stringio"
+require "timeout"
 require "zlib"
 
 class ResponseBodyLocalTest < Minitest::Test
+  def test_metadata_remains_available_during_body_read
+    with_pending_body_read do |response, reader, url, body|
+      assert_equal 200, response.code
+      assert_equal url, response.url
+      assert_equal "pending", response.headers["x-test"]
+      assert_equal 2, response.content_length
+      assert_raises(Wreq::MemoryError) { response.bytes }
+
+      body << "ok"
+      assert_equal "ok", reader.value
+      assert_equal "ok", response.bytes
+    end
+  end
+
+  def test_metadata_survives_thread_raise_during_body_read
+    with_pending_body_read do |response, reader, url|
+      interrupt = Interrupt.new("stop reading")
+      reader.raise(interrupt)
+      assert reader.join(5)
+      assert_same interrupt, reader.value
+      assert_equal 200, response.code
+      assert_equal url, response.url
+      assert_raises(Wreq::MemoryError) { response.bytes }
+    end
+  end
+
+  def test_metadata_survives_thread_kill_during_body_read
+    with_pending_body_read do |response, reader, url|
+      reader.kill
+      assert reader.join(5)
+      assert_nil reader.value
+      assert_equal 200, response.code
+      assert_equal url, response.url
+      assert_raises(Wreq::MemoryError) { response.bytes }
+    end
+  end
+
   def test_empty_204_response_body_and_json_error
     raw = "HTTP/1.1 204 No Content\r\nX-Test: empty\r\nConnection: close\r\n\r\n"
 
@@ -217,11 +255,30 @@ class ResponseBodyLocalTest < Minitest::Test
 
   private
 
+  def with_pending_body_read
+    headers = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Test: pending\r\nConnection: close\r\n\r\n"
+    body = Queue.new
+    with_multi_http_server(1, headers, pending_body: body) do |url|
+      response = Wreq.get(url, timeout: 15)
+      reader = Thread.new do
+        response.bytes
+      rescue Interrupt => error
+        error
+      end
+      Timeout.timeout(5) { Thread.pass until reader.status == "sleep" }
+      yield response, reader, url, body
+    ensure
+      body.close
+      reader&.kill
+      reader&.join(1)
+    end
+  end
+
   def with_http_server(raw_response)
     with_multi_http_server(1, raw_response) { |url| yield url }
   end
 
-  def with_multi_http_server(count, raw_response)
+  def with_multi_http_server(count, raw_response, pending_body: nil)
     server = TCPServer.new("127.0.0.1", 0)
     port = server.addr[1]
     thread = Thread.new do
@@ -232,6 +289,7 @@ class ResponseBodyLocalTest < Minitest::Test
             break if line == "\r\n"
           end
           socket.write(raw_response)
+          socket.write(pending_body.pop.to_s) if pending_body
         ensure
           socket.close unless socket.closed?
         end
