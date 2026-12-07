@@ -8,6 +8,17 @@ unless defined?(Wreq)
     # access to HTTP response data including status codes, headers, body
     # content, and streaming capabilities.
     #
+    # Requests called without a block eagerly buffer the full response body in
+    # memory before returning a {Wreq::Response}. Repeated calls to {#bytes},
+    # {#text}, {#json}, and {#chunks} reuse the buffered bytes without further
+    # network I/O. For large or unbounded responses, pass a block to the
+    # request method to avoid buffering the entire body in memory.
+    #
+    # Requests called with a block yield a streaming {Wreq::Response} after
+    # response headers arrive. Inside the block you can stream incrementally
+    # with {#chunks} or buffer the body with {#bytes}, {#text}, or {#json}.
+    # Any unconsumed stream is automatically closed when the block exits.
+    #
     # A response belongs to the process that received it. Accessing its metadata
     # or body after inheriting it from a parent raises Wreq::ForkError.
     #
@@ -15,7 +26,7 @@ unless defined?(Wreq)
     #   Issue a new request in the worker instead of carrying a response through
     #   `fork`.
     #
-    # @example Basic response handling
+    # @example Basic buffered response handling
     #   response = client.get("https://api.example.com")
     #   puts response.status.as_int  # => 200
     #   puts response.text
@@ -24,10 +35,11 @@ unless defined?(Wreq)
     #   response = client.get("https://api.example.com/data")
     #   data = response.json
     #
-    # @example Streaming response
-    #   response = client.get("https://example.com/large-file")
-    #   response.stream.each do |chunk|
-    #     # Process chunk
+    # @example Streaming response with a block
+    #   client.get("https://example.com/large-file") do |response|
+    #     response.chunks do |chunk|
+    #       # Process chunk
+    #     end
     #   end
     class Response
       # Get the HTTP status code as an integer.
@@ -122,7 +134,15 @@ unless defined?(Wreq)
       end
 
       # Get the response bytes as a binary string.
+      #
+      # On a default buffered response this returns the already-collected body.
+      # Inside a streaming request block, the first call collects and buffers
+      # the remaining stream so subsequent calls to {#bytes}, {#text}, or
+      # {#json} reuse it.
+      #
       # @return [String] Response body as binary data
+      # @raise [Wreq::MemoryError] if the body was already streamed with {#chunks},
+      #   closed with {#close}, or left unconsumed after its streaming block exited
       # @raise [Wreq::ForkError] if the response belongs to the parent process
       # @example
       #   binary_data = response.bytes
@@ -133,11 +153,18 @@ unless defined?(Wreq)
       # Get the response body as text with a specific charset.
       # This method allows you to specify a default encoding
       # to use when decoding the response body.
+      #
+      # On a default buffered response this decodes the already-collected body.
+      # Inside a streaming request block, the first call collects and buffers
+      # the remaining stream.
+      #
       # @param default_encoding [String] Default encoding to use (e.g., "UTF-8")
       # @return [String] Response body decoded as text using the specified encoding
       # @example
       #   html = response.text("ISO-8859-1")
       #   puts html
+      # @raise [Wreq::MemoryError] if the body was already streamed with {#chunks},
+      #   closed with {#close}, or left unconsumed after its streaming block exited
       # @raise [Wreq::DecodingError] if body cannot be decoded with the specified encoding
       # @raise [Wreq::ForkError] if the response belongs to the parent process
       def text(default_encoding = "UTF-8")
@@ -149,6 +176,8 @@ unless defined?(Wreq)
       # values. Fractional and exponent-form numbers are returned as Float values.
       #
       # @return [Object] Parsed JSON (Hash, Array, String, Integer, Float, Boolean, nil)
+      # @raise [Wreq::MemoryError] if the body was already streamed with {#chunks},
+      #   closed with {#close}, or left unconsumed after its streaming block exited
       # @raise [Wreq::DecodingError] if body is not valid JSON
       # @raise [Wreq::ForkError] if the response belongs to the parent process
       # @example
@@ -159,30 +188,48 @@ unless defined?(Wreq)
 
       # Stream the response body, yielding each chunk to the given block.
       #
-      # This method allows you to process large HTTP responses efficiently,
-      # by yielding each chunk of the body as it arrives, without loading
-      # the entire response into memory.
+      # Inside a streaming request block (`client.get(url) { |response| ... }`),
+      # this reads the live HTTP body frame-by-frame without buffering the full
+      # payload in memory, consuming the stream once; calling {#chunks},
+      # {#bytes}, {#text}, or {#json} afterward raises {Wreq::MemoryError}.
+      #
+      # On a response that has already been buffered (such as one returned
+      # without a request block, or after calling {#bytes}/{#text}/{#json}),
+      # this yields the buffered bytes once (if non-empty) without discarding
+      # them. For bounded-memory streaming of large responses, always pass a
+      # block to the request method.
       #
       # @return [nil]
       # @yield [chunk] Each chunk of the response body as a binary String
       # @raise [LocalJumpError] if called without a block
+      # @raise [Wreq::MemoryError] if the response body was already closed or
+      #   consumed by a previous streaming {#chunks} call
       # @raise [Wreq::TimeoutError, Wreq::BodyError, Wreq::ConnectionResetError, Wreq::RequestError]
       #   if streaming fails while reading the response body
       # @raise [Wreq::ForkError] if the response belongs to the parent process
       # @example Save response to file
       #   File.open("output.bin", "wb") do |f|
-      #     response.chunks { |chunk| f.write(chunk) }
+      #     client.get("https://example.com/large-file") do |response|
+      #       response.chunks { |chunk| f.write(chunk) }
+      #     end
       #   end
       # @example Count total bytes streamed
-      #   total = 0
-      #   response.chunks { |chunk| total += chunk.bytesize }
+      #   total = client.get("https://example.com/large-file") do |response|
+      #     count = 0
+      #     response.chunks { |chunk| count += chunk.bytesize }
+      #     count
+      #   end
       #   puts "Downloaded #{total} bytes"
       #
       # Exceptions raised inside the block are propagated to the caller.
       def chunks
       end
 
-      # Close the response and free associated resources.
+      # Close the response body and release buffered bytes or any unconsumed stream.
+      #
+      # Metadata such as {#code}, {#status}, {#headers}, {#content_length}, and
+      # {#tls_info} remain readable after closing. Subsequent body reads raise
+      # {Wreq::MemoryError}. Calling {#close} more than once is a no-op.
       #
       # @return [void]
       # @raise [Wreq::ForkError] if the response belongs to the parent process

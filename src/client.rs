@@ -14,7 +14,7 @@ use wreq::Proxy;
 
 use crate::{
     arch::{ProcessLocal, SUPPORTS_INTERFACE, SUPPORTS_TCP_USER_TIMEOUT},
-    client::{req::Request, resp::Response},
+    client::req::Request,
     cookie::Jar,
     emulate::Emulation,
     error::wreq_error,
@@ -417,7 +417,7 @@ impl Client {
     pub(crate) fn request_with_default_client(
         ruby: &Ruby,
         args: &[Value],
-    ) -> Result<Response, magnus::Error> {
+    ) -> Result<Value, magnus::Error> {
         Request::from_method_args(args)?
             .send(ruby, RuntimeHandle::Default, || Self::default_client(ruby))
     }
@@ -430,26 +430,21 @@ impl Client {
         ruby: &Ruby,
         method: Method,
         args: &[Value],
-    ) -> Result<Response, magnus::Error> {
+    ) -> Result<Value, magnus::Error> {
         Request::from_url_args(method, args)?
             .send(ruby, RuntimeHandle::Default, || Self::default_client(ruby))
     }
 
     /// Send a request with a fixed HTTP method on this client.
     #[inline]
-    fn execute(
-        &self,
-        ruby: &Ruby,
-        method: Method,
-        args: &[Value],
-    ) -> Result<Response, magnus::Error> {
+    fn execute(&self, ruby: &Ruby, method: Method, args: &[Value]) -> Result<Value, magnus::Error> {
         Request::from_url_args(method, args)?
             .send(ruby, self.runtime.clone(), || self.native_client(ruby))
     }
 
     /// Send a HTTP request.
     #[inline]
-    pub fn request(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn request(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         Request::from_method_args(args)?.send(ruby, rb_self.runtime.clone(), || {
             rb_self.native_client(ruby)
         })
@@ -457,49 +452,49 @@ impl Client {
 
     /// Send a GET request.
     #[inline]
-    pub fn get(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn get(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         rb_self.execute(ruby, Method::GET, args)
     }
 
     /// Send a POST request.
     #[inline]
-    pub fn post(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn post(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         rb_self.execute(ruby, Method::POST, args)
     }
 
     /// Send a PUT request.
     #[inline]
-    pub fn put(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn put(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         rb_self.execute(ruby, Method::PUT, args)
     }
 
     /// Send a DELETE request.
     #[inline]
-    pub fn delete(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn delete(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         rb_self.execute(ruby, Method::DELETE, args)
     }
 
     /// Send a HEAD request.
     #[inline]
-    pub fn head(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn head(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         rb_self.execute(ruby, Method::HEAD, args)
     }
 
     /// Send an OPTIONS request.
     #[inline]
-    pub fn options(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn options(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         rb_self.execute(ruby, Method::OPTIONS, args)
     }
 
     /// Send a TRACE request.
     #[inline]
-    pub fn trace(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn trace(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         rb_self.execute(ruby, Method::TRACE, args)
     }
 
     /// Send a PATCH request.
     #[inline]
-    pub fn patch(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
+    pub fn patch(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Value, magnus::Error> {
         rb_self.execute(ruby, Method::PATCH, args)
     }
 }

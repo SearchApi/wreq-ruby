@@ -9,7 +9,10 @@ use wreq::{Client, Proxy};
 use super::body::{Body, form::Form, json::Json};
 use crate::{
     arch::SUPPORTS_INTERFACE,
-    client::{query::Query, resp::Response},
+    client::{
+        query::Query,
+        resp::{Response, collect_response},
+    },
     cookie::Cookies,
     emulate::Emulation,
     error::wreq_error,
@@ -78,19 +81,24 @@ impl Request {
     }
 
     /// Validate any options, resolve the native client via `get_client`, and send
-    /// the request in a single no-GVL call.
+    /// the request on `runtime`.
+    ///
+    /// Without a Ruby block, collects the full response body in a single no-GVL
+    /// call and returns a buffered [`Response`]. With a Ruby block, yields a
+    /// streaming [`Response`], closes any unconsumed stream on block exit, and
+    /// returns the block's result.
     ///
     /// # Errors
     ///
     /// Returns Ruby option validation errors before calling `get_client`,
     /// followed by client resolution, `Wreq::ForkError`, `Wreq::InterruptError`,
-    /// or mapped `wreq` errors.
+    /// mapped `wreq` errors, or any exception/jump raised by the Ruby block.
     pub(super) fn send(
         self,
         ruby: &Ruby,
         runtime: RuntimeHandle,
         get_client: impl FnOnce() -> Result<Client, magnus::Error>,
-    ) -> Result<Response, magnus::Error> {
+    ) -> Result<Value, magnus::Error> {
         let Self {
             method,
             url,
@@ -342,19 +350,42 @@ fn non_empty_hash(hash: RHash) -> Option<RHash> {
     (!hash.is_empty()).then_some(hash)
 }
 
-/// Drive a `wreq` request future on `runtime` without the GVL and wrap the response.
+/// Drive a `wreq` request future on `runtime` without the GVL.
+///
+/// Without a Ruby block, collects the full response body in the same no-GVL
+/// call and returns a buffered [`Response`]. With a Ruby block, awaits headers
+/// first, yields a streaming [`Response`], closes any unconsumed stream on
+/// block exit, and returns the block's evaluated value.
 fn send_on_runtime<F, Fut>(
     ruby: &Ruby,
     runtime: RuntimeHandle,
     make_future: F,
-) -> Result<Response, magnus::Error>
+) -> Result<Value, magnus::Error>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = wreq::Result<wreq::Response>>,
 {
-    let response = runtime
-        .block_on_with(ruby, make_future)?
+    if ruby.block_given() {
+        let response = runtime
+            .block_on_with(ruby, make_future)?
+            .map_err(|err| wreq_error(ruby, err))?;
+        let wrapped = ruby.obj_wrap(Response::from_stream(response, runtime));
+        let result: Result<Value, magnus::Error> = ruby.yield_value(wrapped);
+        wrapped.close_after_block(ruby, result.is_ok());
+        return result;
+    }
+
+    let (response, content_length, bytes) = runtime
+        .block_on_with(ruby, move || {
+            let pending = make_future();
+            async move { collect_response(pending.await?).await }
+        })?
         .map_err(|err| wreq_error(ruby, err))?;
 
-    Ok(Response::from_stream(response, runtime))
+    Ok(ruby.into_value(Response::from_buffered(
+        response,
+        content_length,
+        bytes,
+        runtime,
+    )))
 }

@@ -50,9 +50,14 @@ client = Wreq::Client.new(emulation: Wreq::Emulation.new(
   headers: true
 ))
 
-# Use the API you're already familiar with
+# Use the API you're already familiar with (body buffered by default)
 resp = client.get("https://tls.peet.ws/api/all")
 puts resp.text
+
+# Pass a block to stream response chunks; unconsumed streams close on exit
+client.get("https://httpbin.io/stream/5") do |stream|
+  stream.chunks { |chunk| puts chunk }
+end
 ```
 
 Additional learning resources include:
