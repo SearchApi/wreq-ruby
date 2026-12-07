@@ -90,6 +90,22 @@ class BodySenderTest < Minitest::Test
     end
   end
 
+  def test_positional_hash_does_not_send_request_or_consume_sender
+    sender = Wreq::BodySender.new(1)
+    sender.push("queued")
+    sender.close
+    options = {body: sender}
+
+    with_request_body_server do |url, request_thread|
+      client = Wreq::Client.new
+      assert_raises(ArgumentError) { client.post(url, options) }
+
+      response = client.request(Wreq::Method::POST, url, **options)
+      assert_equal 200, response.code
+      assert_equal "queued", request_thread.value
+    end
+  end
+
   def test_valid_capacity_keeps_backpressure_until_request_drains
     sender = Wreq::BodySender.new(1)
     sender.push("first-")

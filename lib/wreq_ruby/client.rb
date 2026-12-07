@@ -11,6 +11,9 @@ unless defined?(Wreq)
     # The client is thread-safe and maintains an internal connection pool for
     # efficient request reuse.
     #
+    # Pass request options as keywords, e.g. `client.get(url, **options)`.
+    # Passing a positional Hash after the URL raises ArgumentError.
+    #
     # Client and request options are limited to the keys listed below. Unknown,
     # ambiguous, ineffective, and unavailable platform options raise
     # ArgumentError. Known values retain the error class from their Ruby or
