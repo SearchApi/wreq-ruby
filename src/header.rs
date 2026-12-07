@@ -337,7 +337,8 @@ mod helper {
     /// Populate a `HeaderMap` directly from a Ruby `Hash` without allocating
     /// intermediate pair arrays via `Hash#to_a`.
     fn from_hash(ruby: &Ruby, hash: RHash) -> Result<Headers, Error> {
-        let mut map = HeaderMap::with_capacity(hash.len().min(MAX_HEADER_ENTRIES));
+        // Empty arrays and case-insensitive names can make the key count an overestimate.
+        let mut map = HeaderMap::try_with_capacity(hash.len()).unwrap_or_default();
         hash.foreach(|key: Value, value: Value| {
             let name = parse_header_name(key)?;
             append_header_value(ruby, &mut map, name, value)?;
