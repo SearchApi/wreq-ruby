@@ -2,9 +2,12 @@
 
 use std::{
     ffi::c_void,
+    future::poll_fn,
     mem::MaybeUninit,
+    pin::pin,
     ptr::null_mut,
     sync::atomic::{AtomicBool, Ordering},
+    task::Poll,
 };
 
 use rb_sys::rb_thread_call_without_gvl;
@@ -44,11 +47,29 @@ impl CancelFlag {
         self.notify.notify_one();
     }
 
-    /// Wait until cancellation is signaled (zero-latency, no polling).
-    pub async fn cancelled(&self) {
-        while !self.cancelled.load(Ordering::Acquire) {
-            self.notify.notified().await;
-        }
+    /// Poll `future` to completion while observing Ruby thread interruption.
+    ///
+    /// Checks the atomic flag and polls `future` before registering a `Notify`
+    /// waiter, avoiding `Notify` mutex locking and `Waker` cloning whenever
+    /// `future` completes on its first poll (such as already-buffered response
+    /// frames or non-full body channels).
+    pub async fn run<F: Future>(&self, future: F) -> Option<F::Output> {
+        let mut future = pin!(future);
+        let mut notified = pin!(self.notify.notified());
+
+        poll_fn(|cx| {
+            if self.cancelled.load(Ordering::Acquire) {
+                return Poll::Ready(None);
+            }
+            if let Poll::Ready(output) = future.as_mut().poll(cx) {
+                return Poll::Ready(Some(output));
+            }
+            if notified.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            Poll::Pending
+        })
+        .await
     }
 }
 

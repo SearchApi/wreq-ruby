@@ -81,13 +81,7 @@ impl RuntimeHandle {
                 let _enter = runtime.enter();
                 make_future()
             };
-            runtime.block_on(async move {
-                tokio::select! {
-                    biased;
-                    _ = flag.cancelled() => None,
-                    result = future => Some(result),
-                }
-            })
+            runtime.block_on(flag.run(future))
         });
 
         result.ok_or_else(|| interrupt_error(ruby))

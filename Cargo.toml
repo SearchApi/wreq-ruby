@@ -24,8 +24,6 @@ tokio = { version = "1.53.1", features = [
     "sync",
     "time",
     "net",
-    "io-util",
-    "macros",
 ] }
 # Keep the existing trust store independent of wreq's default feature selection.
 wreq = { version = "0.16.1", default-features = false, features = [
@@ -38,7 +36,6 @@ wreq = { version = "0.16.1", default-features = false, features = [
     "socks",
     "stream",
     "cookies",
-    "charset",
     "gzip",
     "brotli",
     "deflate",
