@@ -21,13 +21,16 @@ pub enum Body {
 impl TryConvert for Body {
     fn try_convert(val: Value) -> Result<Self, Error> {
         let ruby = Ruby::get_with(val);
-        if let Ok(s) = RString::try_convert(val) {
+        if let Some(s) = RString::from_value(val) {
             return Ok(Body::Bytes(s.to_bytes()));
         }
+        if let Ok(obj) = Obj::<stream::BodySender>::try_convert(val) {
+            let stream = obj.take_receiver(&ruby)?;
+            return Ok(Body::Stream(stream));
+        }
 
-        let obj = Obj::<stream::BodySender>::try_convert(val)?;
-        let stream = obj.take_receiver(&ruby)?;
-        Ok(Body::Stream(stream))
+        let s = RString::try_convert(val)?;
+        Ok(Body::Bytes(s.to_bytes()))
     }
 }
 
