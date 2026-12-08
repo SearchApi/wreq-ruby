@@ -35,6 +35,18 @@ class HeadersTest < Minitest::Test
     assert_equal "application/json", copy["Accept"]
   end
 
+  def test_initialize_ignores_empty_arrays_in_a_large_hash
+    source = 24_577.times.to_h { |i| ["X-#{i}", []] }
+
+    assert_empty Wreq::Headers.new(source)
+  end
+
+  def test_initialize_rejects_too_many_distinct_headers
+    source = 32_769.times.to_h { |i| ["X-#{i}", "value"] }
+
+    assert_raises(Wreq::BuilderError) { Wreq::Headers.new(source) }
+  end
+
   def test_initialize_from_enumerable_pairs
     source = Class.new do
       include Enumerable

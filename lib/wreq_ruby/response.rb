@@ -11,6 +11,10 @@ unless defined?(Wreq)
     # A response belongs to the process that received it. Accessing its metadata
     # or body after inheriting it from a parent raises Wreq::ForkError.
     #
+    # Status, headers, and other metadata remain available while another thread
+    # reads the body and after an interrupted read. If a read is interrupted
+    # before the body is buffered, further body reads raise Wreq::MemoryError.
+    #
     # @note Fork safety Keep each response in the process that received it.
     #   Issue a new request in the worker instead of carrying a response through
     #   `fork`.
