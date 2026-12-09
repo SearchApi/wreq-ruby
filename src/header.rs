@@ -286,8 +286,7 @@ mod helper {
 
     use http::{HeaderMap, HeaderName, HeaderValue};
     use magnus::{
-        Error, RArray, RHash, RString, Ruby, Symbol, TryConvert, Value, prelude::*,
-        r_hash::ForEach, typed_data::Obj,
+        Error, RArray, RHash, RString, Ruby, Symbol, TryConvert, Value, prelude::*, typed_data::Obj,
     };
 
     use crate::error::{header_name_error, header_type_error, header_value_error};
@@ -307,9 +306,6 @@ mod helper {
         if let Ok(headers) = Obj::<Headers>::try_convert(source) {
             return Ok((*headers).clone());
         }
-        if let Some(hash) = RHash::from_value(source) {
-            return from_hash(&ruby, hash);
-        }
         if !source.respond_to("to_a", false)? {
             return Err(header_type_error(
                 &ruby,
@@ -317,8 +313,12 @@ mod helper {
             ));
         }
 
+        // Hash#to_a captures the entries before value coercion can mutate the source.
         let pairs: RArray = source.funcall_public("to_a", ())?;
-        let headers = Headers::default();
+        let from_hash = RHash::from_value(source).is_some();
+        // Empty arrays and repeated names can make the pair count an overestimate.
+        let mut headers =
+            Headers::from(HeaderMap::try_with_capacity(pairs.len()).unwrap_or_default());
         for pair in pairs {
             let pair = RArray::try_convert(pair)
                 .map_err(|_| header_type_error(&ruby, "Expected each header entry to be a pair"))?;
@@ -329,26 +329,19 @@ mod helper {
                 ));
             }
 
-            headers.append(pair.entry(0)?, pair.entry(1)?)?;
+            let name = pair.entry(0)?;
+            let value = pair.entry(1)?;
+            if from_hash {
+                let name = parse_header_name(name)?;
+                append_header_value(&ruby, headers.0.get_mut(), name, value)?;
+            } else {
+                headers.append(name, value)?;
+            }
         }
         Ok(headers)
     }
 
-    /// Populate a `HeaderMap` directly from a Ruby `Hash` without allocating
-    /// intermediate pair arrays via `Hash#to_a`.
-    fn from_hash(ruby: &Ruby, hash: RHash) -> Result<Headers, Error> {
-        // Empty arrays and case-insensitive names can make the key count an overestimate.
-        let mut map = HeaderMap::try_with_capacity(hash.len()).unwrap_or_default();
-        hash.foreach(|key: Value, value: Value| {
-            let name = parse_header_name(key)?;
-            append_header_value(ruby, &mut map, name, value)?;
-            Ok(ForEach::Continue)
-        })?;
-        Ok(Headers::from(map))
-    }
-
-    /// Append one String or an Array of Strings into `map` while enforcing the
-    /// native `HeaderMap` entry limit.
+    /// Hash inputs check capacity before invoking any value's Ruby coercion.
     fn append_header_value(
         ruby: &Ruby,
         map: &mut HeaderMap,
