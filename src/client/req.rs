@@ -87,11 +87,11 @@ impl Request {
     ///
     /// Options are validated before accessing or building a client. An inherited client
     /// raises `Wreq::ForkError`. Runtime, interrupt, and transport errors propagate.
-    pub(crate) fn send(
-        self,
-        ruby: &Ruby,
-        client: Option<&Client>,
-    ) -> Result<Response, magnus::Error> {
+    pub(crate) fn send<'a, C>(self, ruby: &Ruby, client: C) -> Result<Response, magnus::Error>
+    where
+        C: Into<Option<&'a Client>>,
+    {
+        let client = client.into();
         let Self {
             method,
             url,
@@ -103,7 +103,7 @@ impl Request {
                 client.request(method.into_ffi(), &url).send()
             }),
             Some(hash) => {
-                let options = Builder::from_hash(ruby, hash)?.into_fields();
+                let options = Builder::from_hash(ruby, hash)?;
                 send_on_runtime(ruby, client, move |client| {
                     options
                         .apply_to(client.request(method.into_ffi(), &url))
@@ -115,10 +115,10 @@ impl Request {
 }
 
 /// A builder for per-request keyword options converted from a Ruby Hash.
+#[deny(dead_code)]
 #[derive(Educe, Deftly)]
 #[educe(Default)]
 #[derive_deftly(RubyArgs)]
-#[deftly(apply_fields)]
 struct Builder {
     /// The emulation option for the request.
     #[deftly(arg(defer))]
@@ -129,6 +129,7 @@ struct Builder {
     /// Whether to allow redirects.
     allow_redirects: Option<bool>,
     /// The maximum number of redirects to follow.
+    #[deftly(arg(requires_enabled = "allow_redirects"))]
     max_redirects: Option<usize>,
 
     // ========= Timeout options =========
@@ -218,12 +219,10 @@ impl Builder {
                     ],
                 )
             },
-            |_, opts| args::require_enabled!(ruby, opts, max_redirects => allow_redirects),
+            |_| Ok(()),
         )
     }
-}
 
-impl BuilderFields {
     /// Apply configured options onto a native `wreq::RequestBuilder`.
     fn apply_to(self, mut builder: wreq::RequestBuilder) -> wreq::RequestBuilder {
         // Emulation, version, and redirect options.

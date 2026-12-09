@@ -61,25 +61,3 @@ pub(crate) fn reject_conflicts<const N: usize>(
     }
     Err(argument_error(ruby, message))
 }
-
-/// Reference both fields directly so a rename also updates the diagnostic.
-macro_rules! require_enabled {
-    ($ruby:expr, $opts:ident, $field:ident => $flag:ident) => {
-        if $opts.$field.is_some() && $opts.$flag != Some(true) {
-            Err($crate::error::argument_error(
-                $ruby,
-                concat!(
-                    "option :",
-                    stringify!($field),
-                    " requires :",
-                    stringify!($flag),
-                    " to be true"
-                ),
-            ))
-        } else {
-            Ok(())
-        }
-    };
-}
-
-pub(crate) use require_enabled;

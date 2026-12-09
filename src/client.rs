@@ -1,12 +1,10 @@
 pub(crate) mod body;
+pub mod req;
 pub mod resp;
 
 mod ca;
 mod param;
 mod query;
-mod req;
-
-pub(crate) use req::Request;
 
 use std::{net::IpAddr, path::PathBuf, time::Duration};
 
@@ -18,7 +16,7 @@ use wreq::Proxy;
 use crate::{
     arch::{ProcessLocal, SUPPORTS_INTERFACE, SUPPORTS_TCP_USER_TIMEOUT},
     args::{self, derive_deftly_template_RubyArgs},
-    client::resp::Response,
+    client::{req::Request, resp::Response},
     cookie::Jar,
     emulate::Emulation,
     error::wreq_error,
@@ -29,9 +27,9 @@ use crate::{
 };
 
 /// A builder for `Client`.
+#[deny(dead_code)]
 #[derive(Educe, Deftly)]
 #[educe(Default)]
-#[deftly(apply_fields)]
 #[derive_deftly(RubyArgs)]
 struct Builder {
     /// The emulation option for the client.
@@ -51,6 +49,7 @@ struct Builder {
     /// Whether to allow redirects.
     allow_redirects: Option<bool>,
     /// The maximum number of redirects to follow.
+    #[deftly(arg(requires_enabled = "allow_redirects"))]
     max_redirects: Option<usize>,
 
     // ========= Cookie options =========
@@ -165,7 +164,7 @@ impl Client {
                 ruby,
                 hash,
                 |_| Ok(()),
-                |raw, opts| {
+                |raw| {
                     args::reject_conflicts(
                         ruby,
                         [raw.http1_only().enabled(), raw.http2_only().enabled()],
@@ -182,8 +181,7 @@ impl Client {
                             raw.additional_ca_file().supplied(),
                             raw.additional_ca_pem().supplied(),
                         ],
-                    )?;
-                    args::require_enabled!(ruby, opts, max_redirects => allow_redirects)
+                    )
                 },
             )?,
         };
@@ -202,7 +200,6 @@ impl Client {
     /// process or `ArgumentError` if a CA file cannot be read. Native build
     /// failures are mapped only after the GVL has been reacquired.
     fn build(ruby: &Ruby, params: Builder) -> Result<wreq::Client, magnus::Error> {
-        let params = params.into_fields();
         let cookie_provider = params
             .cookie_provider
             .map(|jar| jar.clone_store(ruby))
@@ -350,55 +347,55 @@ impl Client {
     /// Send a HTTP request.
     #[inline]
     pub fn request(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_method_args(args)?.send(ruby, Some(rb_self))
+        Request::from_method_args(args)?.send(ruby, rb_self)
     }
 
     /// Send a GET request.
     #[inline]
     pub fn get(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_url_args(Method::GET, args)?.send(ruby, Some(rb_self))
+        Request::from_url_args(Method::GET, args)?.send(ruby, rb_self)
     }
 
     /// Send a POST request.
     #[inline]
     pub fn post(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_url_args(Method::POST, args)?.send(ruby, Some(rb_self))
+        Request::from_url_args(Method::POST, args)?.send(ruby, rb_self)
     }
 
     /// Send a PUT request.
     #[inline]
     pub fn put(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_url_args(Method::PUT, args)?.send(ruby, Some(rb_self))
+        Request::from_url_args(Method::PUT, args)?.send(ruby, rb_self)
     }
 
     /// Send a DELETE request.
     #[inline]
     pub fn delete(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_url_args(Method::DELETE, args)?.send(ruby, Some(rb_self))
+        Request::from_url_args(Method::DELETE, args)?.send(ruby, rb_self)
     }
 
     /// Send a HEAD request.
     #[inline]
     pub fn head(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_url_args(Method::HEAD, args)?.send(ruby, Some(rb_self))
+        Request::from_url_args(Method::HEAD, args)?.send(ruby, rb_self)
     }
 
     /// Send an OPTIONS request.
     #[inline]
     pub fn options(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_url_args(Method::OPTIONS, args)?.send(ruby, Some(rb_self))
+        Request::from_url_args(Method::OPTIONS, args)?.send(ruby, rb_self)
     }
 
     /// Send a TRACE request.
     #[inline]
     pub fn trace(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_url_args(Method::TRACE, args)?.send(ruby, Some(rb_self))
+        Request::from_url_args(Method::TRACE, args)?.send(ruby, rb_self)
     }
 
     /// Send a PATCH request.
     #[inline]
     pub fn patch(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_url_args(Method::PATCH, args)?.send(ruby, Some(rb_self))
+        Request::from_url_args(Method::PATCH, args)?.send(ruby, rb_self)
     }
 }
 

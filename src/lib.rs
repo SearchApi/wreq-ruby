@@ -18,7 +18,7 @@ mod tls;
 use magnus::{Error, Module, Ruby, Value};
 
 use crate::{
-    client::{Request, resp::Response},
+    client::{req::Request, resp::Response},
     http::Method,
 };
 
