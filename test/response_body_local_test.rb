@@ -204,6 +204,14 @@ class ResponseBodyLocalTest < Minitest::Test
     end
   end
 
+  def test_buffered_text_releases_gvl
+    assert_decodes_without_gvl("\x80".b * 1_000_000) { |response| response.text("windows-1252") }
+  end
+
+  def test_buffered_json_releases_gvl
+    assert_decodes_without_gvl('"' + ("\\u0061" * 250_000) + '"') { |response| response.json }
+  end
+
   def test_options_numeric_bounds_and_rhash_headers
     client = Wreq::Client.new
 
@@ -254,6 +262,18 @@ class ResponseBodyLocalTest < Minitest::Test
   end
 
   private
+
+  def assert_decodes_without_gvl(body)
+    raw = "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n".b + body
+    with_http_server(raw) do |url|
+      response = Wreq.get(url)
+      response.bytes # Exclude network waits from the observation.
+      reader = Thread.new { 5.times { yield response } }
+      Thread.pass while (status = reader.status) == "run"
+      reader.value
+      assert_equal "sleep", status, "expected another Ruby thread to run during decoding"
+    end
+  end
 
   def with_pending_body_read
     headers = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Test: pending\r\nConnection: close\r\n\r\n"

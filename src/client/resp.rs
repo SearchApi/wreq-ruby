@@ -316,6 +316,7 @@ impl Response {
     }
 
     /// Get the full response text, honoring `Content-Type` charset or an optional fallback.
+    /// Decode the buffered bytes without the GVL, then create the Ruby string with it held.
     ///
     /// # Errors
     ///
@@ -335,11 +336,12 @@ impl Response {
             resolve_encoding(state.response(ruby)?.headers(), default_encoding.as_deref())
         };
         let bytes = rb_self.collect_bytes(ruby, inner)?;
-        let (text, _, _) = encoding.decode(&bytes);
+        let (text, _, _) = gvl::nogvl(|| encoding.decode(&bytes));
         Ok(ruby.str_new(text.as_ref()))
     }
 
     /// Parse the response body as JSON while preserving arbitrary integer precision.
+    /// Only the native parser runs without the GVL. Error mapping and Ruby conversion require it.
     ///
     /// # Errors
     ///
@@ -348,7 +350,8 @@ impl Response {
     pub fn json(ruby: &Ruby, rb_self: &Self) -> Result<Value, Error> {
         let inner = rb_self.0.get(ruby)?;
         let bytes = rb_self.collect_bytes(ruby, inner)?;
-        let json: Json = serde_json::from_slice(&bytes).map_err(|err| decoding_error(ruby, err))?;
+        let json: Json = gvl::nogvl(|| serde_json::from_slice(&bytes))
+            .map_err(|err| decoding_error(ruby, err))?;
         serde_magnus::serialize(ruby, &json)
     }
 
