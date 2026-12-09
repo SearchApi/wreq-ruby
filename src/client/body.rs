@@ -26,7 +26,7 @@ impl TryConvert for Body {
         }
         if let Ok(sender) = Obj::<stream::BodySender>::try_convert(val) {
             // A successful string conversion leaves the one-shot receiver available.
-            let converted = val.check_funcall::<_, _, Value>("to_str", ()).transpose()?;
+            let converted: Option<Value> = val.check_funcall("to_str", ()).transpose()?;
             if let Some(string) = converted.and_then(RString::from_value) {
                 return Ok(Body::Bytes(string.to_bytes()));
             }
