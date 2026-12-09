@@ -157,10 +157,13 @@ impl_from_ruby_uint!(
 impl FromRubyOption for String {
     #[inline]
     fn from_ruby_option(ruby: &Ruby, value: Value) -> Result<Self, Error> {
-        let Some(rstr) = RString::from_value(value) else {
-            return Err(type_error(ruby, "expected a String"));
-        };
-        rstr.to_string()
+        if let Some(string) = RString::from_value(value) {
+            return string.to_string();
+        }
+        if let Some(symbol) = Symbol::from_value(value) {
+            return Ok(symbol.name()?.into_owned());
+        }
+        Err(type_error(ruby, "expected a String or Symbol"))
     }
 }
 
