@@ -196,8 +196,8 @@ pub fn decoding_error(ruby: &Ruby, err: impl std::fmt::Display) -> MagnusError {
 }
 
 /// Add the option name to ordinary conversion errors using [`contextualize_magnus_error`].
-pub fn option_value_error(option: &str, err: MagnusError) -> MagnusError {
-    contextualize_magnus_error(err, format_args!("invalid value for :{option}"))
+pub fn arg_value_error(arg: &str, err: MagnusError) -> MagnusError {
+    contextualize_magnus_error(err, format_args!("invalid value for :{arg}"))
 }
 
 /// Build an `ArgumentError` from a validation message.

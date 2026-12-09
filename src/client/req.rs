@@ -9,13 +9,13 @@ use wreq::{Client, Proxy};
 use super::body::{Body, form::Form, json::Json};
 use crate::{
     arch::SUPPORTS_INTERFACE,
+    args::{self, derive_deftly_template_RubyArgs},
     client::{query::Query, resp::Response},
     cookie::Cookies,
     emulate::Emulation,
     error::wreq_error,
     header::{Headers, OrigHeaders},
     http::{Method, Version},
-    options::{derive_deftly_template_RubyOptions, reject_conflicts, require_enabled},
     rt::RuntimeHandle,
 };
 
@@ -121,7 +121,7 @@ impl Request {
 /// A builder for per-request keyword options converted from a Ruby Hash.
 #[derive(Educe, Deftly)]
 #[educe(Default)]
-#[derive_deftly(RubyOptions)]
+#[derive_deftly(RubyArgs)]
 struct Builder {
     /// The emulation option for the request.
     emulation: Option<Emulation>,
@@ -154,7 +154,7 @@ struct Builder {
     /// The bearer authentication token to use for the request.
     bearer_auth: Option<String>,
     /// The basic authentication credentials to use for the request.
-    #[deftly(option(serde))]
+    #[deftly(arg(serde))]
     basic_auth: Option<(String, Option<String>)>,
 
     // ========= Network options =========
@@ -163,7 +163,7 @@ struct Builder {
     /// Bind to a local IP Address.
     local_address: Option<IpAddr>,
     /// Bind to an interface by `SO_BINDTODEVICE`.
-    #[deftly(option(supported = "SUPPORTS_INTERFACE"))]
+    #[deftly(arg(supported = "SUPPORTS_INTERFACE"))]
     #[allow(dead_code)]
     interface: Option<String>,
 
@@ -179,16 +179,16 @@ struct Builder {
 
     // ========= Payload options =========
     /// The query parameters to use for the request.
-    #[deftly(option(serde))]
+    #[deftly(arg(serde))]
     query: Option<Query>,
     /// The form parameters to use for the request.
-    #[deftly(option(serde))]
+    #[deftly(arg(serde))]
     form: Option<Form>,
     /// The JSON body to use for the request.
-    #[deftly(option(present))]
+    #[deftly(arg(present))]
     json: Option<Json>,
     /// The body to use for the request.
-    #[deftly(option(defer))]
+    #[deftly(arg(defer))]
     body: Option<Body>,
 }
 
@@ -199,7 +199,7 @@ impl Builder {
             ruby,
             hash,
             |raw| {
-                reject_conflicts(
+                args::reject_conflicts(
                     ruby,
                     [
                         raw.body().supplied(),
@@ -207,7 +207,7 @@ impl Builder {
                         raw.json().supplied(),
                     ],
                 )?;
-                reject_conflicts(
+                args::reject_conflicts(
                     ruby,
                     [
                         raw.auth().supplied(),
@@ -216,7 +216,7 @@ impl Builder {
                     ],
                 )
             },
-            |opts| require_enabled!(ruby, opts, max_redirects => allow_redirects),
+            |opts| args::require_enabled!(ruby, opts, max_redirects => allow_redirects),
         )
     }
 

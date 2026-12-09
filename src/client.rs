@@ -14,6 +14,7 @@ use wreq::Proxy;
 
 use crate::{
     arch::{ProcessLocal, SUPPORTS_INTERFACE, SUPPORTS_TCP_USER_TIMEOUT},
+    args::{self, derive_deftly_template_RubyArgs},
     client::{req::Request, resp::Response},
     cookie::Jar,
     emulate::Emulation,
@@ -21,17 +22,13 @@ use crate::{
     gvl,
     header::{Headers, OrigHeaders, UserAgent},
     http::Method,
-    options::{
-        derive_deftly_template_RubyOptions, parse_optional_hash_args, reject_conflicts,
-        require_enabled,
-    },
     rt::RuntimeHandle,
 };
 
 /// A builder for `Client`.
 #[derive(Educe, Deftly)]
 #[educe(Default)]
-#[derive_deftly(RubyOptions)]
+#[derive_deftly(RubyArgs)]
 struct Builder {
     /// The emulation option for the client.
     emulation: Option<Emulation>,
@@ -70,7 +67,7 @@ struct Builder {
     /// Set the number of retries for TCP keepalive.
     tcp_keepalive_retries: Option<u32>,
     /// Set an optional user timeout for TCP sockets. (in seconds)
-    #[deftly(option(supported = "SUPPORTS_TCP_USER_TIMEOUT"))]
+    #[deftly(arg(supported = "SUPPORTS_TCP_USER_TIMEOUT"))]
     #[allow(dead_code)]
     tcp_user_timeout: Option<u64>,
     /// Set that all sockets have `NO_DELAY` set.
@@ -116,7 +113,7 @@ struct Builder {
     /// Bind to a local IP Address.
     local_address: Option<IpAddr>,
     /// Bind to an interface by `SO_BINDTODEVICE`.
-    #[deftly(option(supported = "SUPPORTS_INTERFACE"))]
+    #[deftly(arg(supported = "SUPPORTS_INTERFACE"))]
     #[allow(dead_code)]
     interface: Option<String>,
 
@@ -152,12 +149,12 @@ impl Builder {
             ruby,
             hash,
             |raw| {
-                reject_conflicts(
+                args::reject_conflicts(
                     ruby,
                     [raw.http1_only().enabled(), raw.http2_only().enabled()],
                 )?;
-                reject_conflicts(ruby, [raw.proxy().supplied(), raw.no_proxy().enabled()])?;
-                reject_conflicts(
+                args::reject_conflicts(ruby, [raw.proxy().supplied(), raw.no_proxy().enabled()])?;
+                args::reject_conflicts(
                     ruby,
                     [
                         raw.ca_file().supplied(),
@@ -167,7 +164,7 @@ impl Builder {
                     ],
                 )
             },
-            |opts| require_enabled!(ruby, opts, max_redirects => allow_redirects),
+            |opts| args::require_enabled!(ruby, opts, max_redirects => allow_redirects),
         )
     }
 }
@@ -183,7 +180,7 @@ impl Client {
     /// native fallible client builder. An inherited cookie provider returns
     /// `Wreq::ForkError`, and extra positional arguments return `ArgumentError`.
     pub fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, magnus::Error> {
-        let params = parse_optional_hash_args(ruby, args, "client")?
+        let params = args::optional_hash(ruby, args, "client")?
             .map(|hash| Builder::from_hash(ruby, hash))
             .transpose()?
             .unwrap_or_default();

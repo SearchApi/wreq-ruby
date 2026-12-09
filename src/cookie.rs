@@ -20,9 +20,9 @@ use wreq::header::{self, HeaderMap, HeaderValue};
 
 use crate::{
     arch::ProcessLocal,
+    args::derive_deftly_template_RubyArgs,
     error::{header_value_error, type_error},
     gvl,
-    options::{FromRubyOption, derive_deftly_template_RubyOptions},
 };
 
 use self::helper::{CookieExpiration, to_ruby_time, to_unix_timestamp};
@@ -52,7 +52,7 @@ pub struct Cookies(pub Vec<HeaderValue>);
 /// Keyword options accepted by `Wreq::Cookie.new`.
 #[derive(Educe, Deftly)]
 #[educe(Default)]
-#[derive_deftly(RubyOptions)]
+#[derive_deftly(RubyArgs)]
 struct Builder {
     /// The Domain attribute.
     domain: Option<String>,
@@ -409,8 +409,8 @@ mod helper {
         }
     }
 
-    impl super::FromRubyOption for CookieExpiration {
-        fn from_ruby_option(ruby: &Ruby, value: Value) -> Result<Self, Error> {
+    impl crate::args::FromRubyArg for CookieExpiration {
+        fn from_ruby_arg(ruby: &Ruby, value: Value) -> Result<Self, Error> {
             expiration_from_value(ruby, value).map(Self)
         }
     }
