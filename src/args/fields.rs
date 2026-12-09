@@ -2,7 +2,6 @@
 //! every key has been checked, including nil supplied under both spellings.
 
 use magnus::{Error, RHash, Ruby, Value, r_hash::ForEach, value::Qtrue};
-pub(crate) use serde_magnus::options::deserialize_option;
 
 use super::{FromRubyArg, value};
 use crate::error::{arg_value_error, argument_error};

@@ -5,6 +5,21 @@ derive_deftly::define_derive_deftly! {
     /// until validation succeeds.
     RubyArgs for struct:
 
+    ${if tmeta(apply_fields) {
+        // Only the application step reads these fields, so validation cannot mask a missing setter.
+        #[deny(dead_code)]
+        struct $< $tname Fields > {
+            $( $fname: $ftype, )
+        }
+
+        impl $ttype {
+            #[inline]
+            fn into_fields(self) -> $< $tname Fields > {
+                $< $tname Fields > { $( $fname: self.$fname, ) }
+            }
+        }
+    }}
+
     #[derive(Default)]
     struct $< $tname Raw > {
         $( $fname: Option<magnus::Value>, )
@@ -39,7 +54,7 @@ derive_deftly::define_derive_deftly! {
     ${define CONVERT {
         if let Some((name, value)) = raw.$fname().into_parts() {
             parsed.$fname = Some(${if fmeta(arg(serde)) {
-                $crate::args::fields::deserialize_option(ruby, name, value)?
+                ::serde_magnus::options::deserialize_option(ruby, name, value)?
             } else {
                 $crate::args::fields::convert(ruby, name, value)?
             }});

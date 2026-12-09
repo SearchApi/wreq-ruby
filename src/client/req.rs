@@ -106,7 +106,7 @@ impl Request {
                 })
             }
             Some(hash) => {
-                let options = Builder::from_hash(ruby, hash)?;
+                let options = Builder::from_hash(ruby, hash)?.into_fields();
                 let client = get_client()?;
                 send_on_runtime(ruby, runtime, move || {
                     options
@@ -122,6 +122,7 @@ impl Request {
 #[derive(Educe, Deftly)]
 #[educe(Default)]
 #[derive_deftly(RubyArgs)]
+#[deftly(apply_fields)]
 struct Builder {
     /// The emulation option for the request.
     emulation: Option<Emulation>,
@@ -164,7 +165,6 @@ struct Builder {
     local_address: Option<IpAddr>,
     /// Bind to an interface by `SO_BINDTODEVICE`.
     #[deftly(arg(supported = "SUPPORTS_INTERFACE"))]
-    #[allow(dead_code)]
     interface: Option<String>,
 
     // ========= Compression options =========
@@ -219,18 +219,14 @@ impl Builder {
             |opts| args::require_enabled!(ruby, opts, max_redirects => allow_redirects),
         )
     }
+}
 
+impl BuilderFields {
     /// Apply configured options onto a native `wreq::RequestBuilder`.
-    fn apply_to(mut self, mut builder: wreq::RequestBuilder) -> wreq::RequestBuilder {
+    fn apply_to(self, mut builder: wreq::RequestBuilder) -> wreq::RequestBuilder {
         // Emulation, version, and redirect options.
-        apply_option!(set_if_some_inner, builder, self.emulation, emulation);
-        apply_option!(
-            set_if_some_map,
-            builder,
-            self.version,
-            version,
-            Version::into_ffi
-        );
+        apply_option!(builder, self.emulation, |value| value.0);
+        apply_option!(builder, self.version, |value| Version::into_ffi(value));
         match self.allow_redirects {
             Some(false) => {
                 builder = builder.redirect(wreq::redirect::Policy::none());
@@ -238,7 +234,6 @@ impl Builder {
             Some(true) => {
                 builder = builder.redirect(
                     self.max_redirects
-                        .take()
                         .map(wreq::redirect::Policy::limited)
                         .unwrap_or_default(),
                 );
@@ -247,72 +242,64 @@ impl Builder {
         }
 
         // Timeout options.
-        apply_option!(
-            set_if_some_map,
-            builder,
-            self.timeout,
-            timeout,
-            Duration::from_secs
-        );
-        apply_option!(
-            set_if_some_map,
-            builder,
-            self.read_timeout,
-            read_timeout,
-            Duration::from_secs
-        );
+        apply_option!(builder, self.timeout, |seconds| Duration::from_secs(
+            seconds
+        ));
+        apply_option!(builder, self.read_timeout, |seconds| Duration::from_secs(
+            seconds
+        ));
 
         // Headers & Cookies options.
-        apply_option!(set_if_some, builder, self.default_headers, default_headers);
-        apply_option!(set_if_some_into_inner, builder, self.headers, headers);
-        apply_option!(set_if_some_inner, builder, self.orig_headers, orig_headers);
-        if let Some(cookies) = self.cookies.take() {
+        apply_option!(builder, self.default_headers);
+        apply_option!(builder, self.headers, |value| value.0.into_inner());
+        apply_option!(builder, self.orig_headers, |value| value.0);
+        if let Some(cookies) = self.cookies {
             for cookie in cookies.0 {
                 builder = builder.header(header::COOKIE, cookie);
             }
         }
 
         // Authentication options.
-        apply_option!(
-            set_if_some_map_ref,
-            builder,
-            self.auth,
-            auth,
-            AsRef::<str>::as_ref
-        );
-        apply_option!(set_if_some, builder, self.bearer_auth, bearer_auth);
-        if let Some(basic_auth) = self.basic_auth.take() {
-            builder = builder.basic_auth(basic_auth.0, basic_auth.1);
+        apply_option!(builder, self.auth, |value| value.as_str());
+        apply_option!(builder, self.bearer_auth);
+        if let Some((username, password)) = self.basic_auth {
+            builder = builder.basic_auth(username, password);
         }
 
         // Network options.
-        apply_option!(set_if_some, builder, self.proxy, proxy);
-        apply_option!(set_if_some, builder, self.local_address, local_address);
-        #[cfg(any(
-            target_os = "android",
-            target_os = "fuchsia",
-            target_os = "illumos",
-            target_os = "ios",
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "solaris",
-            target_os = "tvos",
-            target_os = "visionos",
-            target_os = "watchos",
-        ))]
-        apply_option!(set_if_some, builder, self.interface, interface);
+        apply_option!(builder, self.proxy);
+        apply_option!(builder, self.local_address);
+        cfg_select! {
+            any(
+                target_os = "android",
+                target_os = "fuchsia",
+                target_os = "illumos",
+                target_os = "ios",
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "solaris",
+                target_os = "tvos",
+                target_os = "visionos",
+                target_os = "watchos",
+            ) => {
+                apply_option!(builder, self.interface);
+            }
+            _ => {
+                let _ = self.interface;
+            }
+        }
 
         // Compression options.
-        apply_option!(set_if_some, builder, self.gzip, gzip);
-        apply_option!(set_if_some, builder, self.brotli, brotli);
-        apply_option!(set_if_some, builder, self.deflate, deflate);
-        apply_option!(set_if_some, builder, self.zstd, zstd);
+        apply_option!(builder, self.gzip);
+        apply_option!(builder, self.brotli);
+        apply_option!(builder, self.deflate);
+        apply_option!(builder, self.zstd);
 
         // Payload options.
-        apply_option!(set_if_some_ref, builder, self.query, query);
-        apply_option!(set_if_some_ref, builder, self.form, form);
-        apply_option!(set_if_some_ref, builder, self.json, json);
-        if let Some(body) = self.body.take() {
+        apply_option!(builder, self.query, |value| &value);
+        apply_option!(builder, self.form, |value| &value);
+        apply_option!(builder, self.json, |value| &value);
+        if let Some(body) = self.body {
             builder = builder.body(wreq::Body::from(body));
         }
 
