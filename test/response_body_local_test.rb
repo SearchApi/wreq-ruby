@@ -101,6 +101,20 @@ class ResponseBodyLocalTest < Minitest::Test
     end
   end
 
+  def test_json_error_includes_final_url_and_parser_message
+    invalid = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n?"
+    with_http_server(invalid) do |url|
+      final_url = "#{url}invalid.json"
+      redirect = "HTTP/1.1 302 Found\r\nLocation: #{final_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      with_http_server(redirect) do |start_url|
+        response = Wreq.get(start_url, allow_redirects: true)
+        error = assert_raises(Wreq::DecodingError) { response.json }
+
+        assert_equal "error decoding response body for uri (#{final_url}): expected value at line 1 column 1", error.message
+      end
+    end
+  end
+
   def test_chunks_streaming_metadata_break_and_nested_request
     server_chunks = ["first-", "second-", "third"]
     nested_raw = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nnested"

@@ -23,8 +23,7 @@ use crate::error::fork_error;
 /// `Send` and `Sync` only describe access between threads in one process. They
 /// do not make a runtime, lock, channel, or connection pool safe after `fork`.
 ///
-/// [`ProcessLocal::get`] is the only access path and checks the object's own
-/// process generation before exposing its value.
+/// Both shared and mutable access check the object's process generation.
 pub(crate) struct ProcessLocal<T> {
     value: ManuallyDrop<T>,
     #[cfg(unix)]
@@ -49,6 +48,23 @@ impl<T> ProcessLocal<T> {
     /// process.
     #[inline]
     pub(crate) fn get(&self, ruby: &Ruby) -> Result<&T, magnus::Error> {
+        self.check_owner(ruby)?;
+        Ok(&self.value)
+    }
+
+    /// Borrow native state mutably in the process that created it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Wreq::ForkError` for a value inherited from a parent process.
+    #[inline]
+    pub(crate) fn get_mut(&mut self, ruby: &Ruby) -> Result<&mut T, magnus::Error> {
+        self.check_owner(ruby)?;
+        Ok(&mut self.value)
+    }
+
+    #[inline]
+    fn check_owner(&self, ruby: &Ruby) -> Result<(), magnus::Error> {
         #[cfg(unix)]
         if let Some((owner_pid, current_pid)) = self.owner.forked_process_ids() {
             return Err(fork_error(ruby, owner_pid, current_pid));
@@ -57,7 +73,7 @@ impl<T> ProcessLocal<T> {
         #[cfg(not(unix))]
         let _ = ruby;
 
-        Ok(&self.value)
+        Ok(())
     }
 }
 

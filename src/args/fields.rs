@@ -1,6 +1,9 @@
 //! Support for generated argument parsers. Keep the original values until
 //! every key has been checked, including nil supplied under both spellings.
 
+use std::borrow::Cow;
+
+use indexmap::IndexSet;
 use magnus::{Error, RHash, Ruby, Value, r_hash::ForEach, value::Qtrue};
 
 use super::{FromRubyArg, value};
@@ -11,7 +14,7 @@ pub(crate) trait Fields {
 
     #[inline]
     fn scan(&mut self, ruby: &Ruby, hash: RHash) -> Result<(), Error> {
-        let mut unknown = UnknownKeys::default();
+        let mut unknown = IndexSet::new();
         hash.foreach(|key: Value, value: Value| {
             let name = value::text(ruby, key, "option keys must be Symbols or Strings")?;
             if let Some(slot) = self.slot(&name) {
@@ -19,11 +22,11 @@ pub(crate) trait Fields {
                     return Err(argument_error(ruby, format!("duplicate option: :{name}")));
                 }
             } else {
-                unknown.push_unique(&name);
+                unknown.insert(name);
             }
             Ok(ForEach::Continue)
         })?;
-        unknown.finish(ruby)
+        check_unknown_options(ruby, &unknown)
     }
 }
 
@@ -71,41 +74,24 @@ pub(crate) fn convert<T: FromRubyArg>(ruby: &Ruby, name: &str, value: Value) -> 
     T::from_ruby_arg(ruby, value).map_err(|err| arg_value_error(name, err))
 }
 
-/// Collect unknown option names in insertion order without allocating on valid hashes.
-#[derive(Default)]
-struct UnknownKeys(Vec<String>);
-
-impl UnknownKeys {
-    /// Record an unknown key name if it has not been recorded yet.
-    fn push_unique(&mut self, name: &str) {
-        if !self.0.iter().any(|existing| existing == name) {
-            self.0.push(name.to_owned());
-        }
+/// Return `ArgumentError` listing each unknown option in first-seen order.
+fn check_unknown_options(ruby: &Ruby, unknown: &IndexSet<Cow<'_, str>>) -> Result<(), Error> {
+    if unknown.is_empty() {
+        return Ok(());
     }
 
-    /// Return `ArgumentError` listing every unknown option name if any were seen.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ArgumentError` when at least one unknown key was collected.
-    fn finish(self, ruby: &Ruby) -> Result<(), Error> {
-        if self.0.is_empty() {
-            return Ok(());
+    let label = if unknown.len() == 1 {
+        "unknown option:"
+    } else {
+        "unknown options:"
+    };
+    let mut message = String::from(label);
+    for (index, name) in unknown.iter().enumerate() {
+        if index > 0 {
+            message.push(',');
         }
-
-        let label = if self.0.len() == 1 {
-            "unknown option:"
-        } else {
-            "unknown options:"
-        };
-        let mut message = String::from(label);
-        for (index, name) in self.0.iter().enumerate() {
-            if index > 0 {
-                message.push(',');
-            }
-            message.push_str(" :");
-            message.push_str(name);
-        }
-        Err(argument_error(ruby, message))
+        message.push_str(" :");
+        message.push_str(name);
     }
+    Err(argument_error(ruby, message))
 }

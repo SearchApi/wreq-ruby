@@ -187,11 +187,11 @@ pub fn json_serialization_error(ruby: &Ruby, err: MagnusError) -> MagnusError {
     )
 }
 
-/// Build a `Wreq::DecodingError` for response body decoding failures.
-pub fn decoding_error(ruby: &Ruby, err: impl std::fmt::Display) -> MagnusError {
+/// Preserve the final response URI and parser error reported by `wreq::Response::json`.
+pub fn decoding_error(ruby: &Ruby, uri: &str, err: serde_json::Error) -> MagnusError {
     MagnusError::new(
         ruby.get_inner(&DECODING_ERROR),
-        format!("error decoding response body: {err}"),
+        format!("error decoding response body for uri ({uri}): {err}"),
     )
 }
 

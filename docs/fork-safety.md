@@ -43,6 +43,11 @@ headers, socket addresses, TLS information, and body methods. Values copied out
 before the fork, such as a `Wreq::StatusCode` or `Wreq::TlsInfo`, are separate
 objects and do not retain access to the response.
 
+If a `Response#chunks` block calls `fork`, the parent can keep reading. A child
+that returns from the block and resumes iteration raises `Wreq::ForkError`,
+even after the final chunk. If the child leaves the block with `break` or an
+exception, it skips destruction of the parent's detached body.
+
 The parent remains usable. Native objects collected in the child do not destroy
 state owned by the parent process.
 

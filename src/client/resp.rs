@@ -350,9 +350,13 @@ impl Response {
     pub fn json(ruby: &Ruby, rb_self: &Self) -> Result<Value, Error> {
         let inner = rb_self.0.get(ruby)?;
         let bytes = rb_self.collect_bytes(ruby, inner)?;
-        let json: Json = gvl::nogvl(|| serde_json::from_slice(&bytes))
-            .map_err(|err| decoding_error(ruby, err))?;
-        serde_magnus::serialize(ruby, &json)
+        match gvl::nogvl(|| serde_json::from_slice::<Json>(&bytes)) {
+            Ok(json) => serde_magnus::serialize(ruby, &json),
+            Err(err) => {
+                let uri = Self::url(ruby, rb_self)?;
+                Err(decoding_error(ruby, &uri, err))
+            }
+        }
     }
 
     /// Yield response body chunks to the given Ruby block.
@@ -368,19 +372,23 @@ impl Response {
         }
 
         let inner = rb_self.0.get(ruby)?;
-        let mut body = rb_self.take_stream(ruby, inner)?;
+        // The Ruby block can fork. Keep the detached body process-local even
+        // when a block exception or a non-local return ends iteration.
+        let mut stream = ProcessLocal::new(rb_self.take_stream(ruby, inner)?);
 
-        while !body.is_end_stream() {
+        loop {
+            let body = stream.get_mut(ruby)?;
+            if body.is_end_stream() {
+                break;
+            }
             let Some(chunk) = inner
                 .runtime
-                .block_on(ruby, next_data_chunk(&mut body))?
+                .block_on(ruby, next_data_chunk(body))?
                 .transpose()
                 .map_err(|err| wreq_error(ruby, err))?
             else {
                 break;
             };
-            // Propagate block exceptions or `break` jumps directly without re-entering
-            // `nogvl`; dropping `body` on unwind releases the stream safely.
             let _: Value = ruby.yield_value(chunk)?;
         }
 
