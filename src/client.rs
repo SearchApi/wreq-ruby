@@ -180,7 +180,7 @@ impl Client {
     /// native fallible client builder. An inherited cookie provider returns
     /// `Wreq::ForkError`, and extra positional arguments return `ArgumentError`.
     pub fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, magnus::Error> {
-        let params = args::optional_hash(ruby, args, "client")?
+        let params = args::optional_hash::<Client>(ruby, args)?
             .map(|hash| Builder::from_hash(ruby, hash))
             .transpose()?
             .unwrap_or_default();

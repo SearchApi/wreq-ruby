@@ -228,12 +228,14 @@ class OptionValidationTest < Minitest::Test
   end
 
   def test_client_constructor_rejects_non_hash_and_extra_arguments
-    assert_raises(TypeError) { Wreq::Client.new("ignored") }
+    error = assert_raises(TypeError) { Wreq::Client.new("ignored") }
+    assert_equal "client options must be a Hash", error.message
     assert_raises(ArgumentError) { Wreq::Client.new({}, {}) }
   end
 
   def test_emulation_constructor_rejects_invalid_arguments_and_options
-    assert_raises(TypeError) { Wreq::Emulation.new("ignored") }
+    error = assert_raises(TypeError) { Wreq::Emulation.new("ignored") }
+    assert_equal "emulation options must be a Hash", error.message
     assert_raises(ArgumentError) { Wreq::Emulation.new({}, {}) }
 
     error = assert_raises(ArgumentError) { Wreq::Emulation.new(unknown: true) }

@@ -5,32 +5,37 @@
 //! for custom conversions. See the derive template for field attributes.
 
 mod derive;
-pub(crate) mod fields;
 mod value;
 
-pub(crate) use derive::derive_deftly_template_RubyArgs;
-use magnus::{Error, RHash, Ruby, Value};
-pub(crate) use value::FromRubyArg;
+pub(crate) mod fields;
 
+pub(crate) use self::{derive::derive_deftly_template_RubyArgs, value::FromRubyArg};
 use crate::error::{argument_error, type_error};
+use magnus::{Error, RHash, Ruby, TypedData, Value};
 
-/// Parse zero or one Ruby options Hash without copying it.
+/// Parse zero or one options Hash for the Ruby constructor of `T`.
 ///
 /// # Errors
 ///
 /// Returns `ArgumentError` for extra positional arguments and `TypeError`
 /// when the single argument is not a Hash.
-pub(crate) fn optional_hash(
+pub(crate) fn optional_hash<T: TypedData>(
     ruby: &Ruby,
     args: &[Value],
-    owner: &str,
 ) -> Result<Option<RHash>, Error> {
     magnus::scan_args::scan_args::<(), (Option<Value>,), (), (), (), ()>(args)?
         .optional
         .0
         .map(|value| {
-            RHash::from_value(value)
-                .ok_or_else(|| type_error(ruby, format!("{owner} options must be a Hash")))
+            RHash::from_value(value).ok_or_else(|| {
+                let name = std::any::type_name::<T>();
+                let owner = name
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(name)
+                    .to_ascii_lowercase();
+                type_error(ruby, format!("{owner} options must be a Hash"))
+            })
         })
         .transpose()
 }

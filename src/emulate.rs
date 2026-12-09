@@ -242,7 +242,7 @@ impl Emulation {
     /// Returns `ArgumentError` for unknown keys or argument count and
     /// `TypeError` for invalid option values.
     fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, Error> {
-        let mut params = args::optional_hash(ruby, args, "emulation")?
+        let mut params = args::optional_hash::<Emulation>(ruby, args)?
             .map(|hash| Builder::from_ruby_hash(ruby, hash))
             .transpose()?
             .unwrap_or_default();
