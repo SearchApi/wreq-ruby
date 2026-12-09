@@ -130,8 +130,11 @@ unless defined?(Wreq)
       def cookies
       end
 
-      # Get the response bytes as a binary string.
-      # @return [String] Response body as binary data
+      # Get the response bytes as a mutable binary string. Changing the string
+      # does not affect later reads from the response.
+      # @return [String] Response body in ASCII-8BIT encoding
+      # @raise [ArgumentError] if the body is too large for a Ruby String on this platform
+      # @raise [Wreq::MemoryError] if the response body is no longer available
       # @raise [Wreq::ForkError] if the response belongs to the parent process
       # @example
       #   binary_data = response.bytes

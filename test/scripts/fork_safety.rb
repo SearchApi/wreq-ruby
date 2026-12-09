@@ -60,17 +60,19 @@ end
 
 server = TCPServer.new("127.0.0.1", 0)
 port = server.addr[1]
+large_body = "x" * (64 * 1024)
 server_pid = fork do
-  6.times do
+  7.times do
     ready = IO.select([server], nil, nil, 10)
     exit! 4 unless ready
 
     socket = server.accept
     begin
+      body = (socket.gets.split[1] == "/large") ? large_body : "ok"
       while (line = socket.gets)
         break if line == "\r\n"
       end
-      socket.write("HTTP/1.1 200 OK\r\nX-Fork-Test: ok\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+      socket.write("HTTP/1.1 200 OK\r\nX-Fork-Test: ok\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
     ensure
       socket.close
     end
@@ -94,8 +96,12 @@ inherited_objects = {
   client: Wreq::Client.new,
   sender: Wreq::BodySender.new,
   response: client.get(url),
+  buffered_response: client.get("#{url}large"),
   jar: Wreq::Jar.new
 }
+2.times do
+  abort "buffered response warm-up failed" unless inherited_objects[:buffered_response].bytes == large_body
+end
 inherited_weak_refs = inherited_objects.values.map { |object| WeakRef.new(object) }
 status_snapshot = inherited_objects[:response].status
 headers_snapshot = inherited_objects[:response].headers
@@ -132,6 +138,10 @@ guard_pid = fork do
     expect_fork_error("inherited_response_text") { inherited_objects[:response].text }
     expect_fork_error("inherited_response_chunks") { inherited_objects[:response].chunks { nil } }
     expect_fork_error("inherited_response_close") { inherited_objects[:response].close }
+    GC.compact
+    %i[status bytes text json close].each do |method|
+      expect_fork_error("inherited_buffered_response_#{method}") { inherited_objects[:buffered_response].public_send(method) }
+    end
   end
   exit! 0
 rescue => error
@@ -158,6 +168,7 @@ rescue => error
 end
 _, gc_status = Process.wait2(gc_pid)
 abort "inherited GC child failed with #{gc_status.inspect}" unless gc_status.success?
+abort "buffered parent response changed after fork" unless inherited_objects[:buffered_response].bytes == large_body
 
 %i[resume break raise].each do |action|
   check_fork_in_chunks(client.get(url), action)

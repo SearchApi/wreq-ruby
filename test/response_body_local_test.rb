@@ -115,6 +115,52 @@ class ResponseBodyLocalTest < Minitest::Test
     end
   end
 
+  def test_large_bytes_are_mutable_and_independent_of_other_body_reads
+    text = "a" * (64 * 1024)
+    body = %("#{text}")
+    raw = ["HTTP/1.1 200 OK", "Content-Length: #{body.bytesize}", "X-Test: first",
+      "X-Test: second", "Connection: close", "", body].join("\r\n")
+
+    saved_reads = with_multi_http_server(2, raw) do |url|
+      [:bytes, :json].map do |first_read|
+        response = Wreq.get(url)
+        assert_equal text, response.json if first_read == :json
+        # Promote the response before it acquires its reference to a young string.
+        3.times { GC.start }
+        response.bytes.clear
+        shared = response.bytes
+        assert_equal body.b, shared
+        assert_equal Encoding::BINARY, shared.encoding
+        refute_predicate shared, :frozen?
+        shared.force_encoding(Encoding::UTF_8)
+        shared.setbyte(0, 0)
+        3.times { GC.start(full_mark: false) }
+        GC.compact
+
+        next_read = response.bytes
+        assert_equal body.b, next_read
+        assert_equal Encoding::BINARY, next_read.encoding
+        assert_equal ["first", "second"], response.headers.get_all("x-test")
+        assert_equal body.bytesize, response.content_length
+        assert_equal body, response.text
+        assert_equal text, response.json
+        assert_raises(Wreq::MemoryError) { response.chunks { |_| } }
+
+        response.close
+        assert_raises(Wreq::MemoryError) { response.bytes }
+        assert_raises(Wreq::MemoryError) { response.text }
+        assert_raises(Wreq::MemoryError) { response.json }
+        next_read
+      end
+    end
+
+    GC.compact
+    saved_reads.each do |read|
+      assert_equal body.b, read
+      read.clear
+    end
+  end
+
   def test_chunks_streaming_metadata_break_and_nested_request
     server_chunks = ["first-", "second-", "third"]
     nested_raw = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nnested"

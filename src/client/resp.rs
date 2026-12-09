@@ -1,11 +1,19 @@
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 
 use bytes::Bytes;
 use encoding_rs::{Encoding, UTF_8};
-use http::{HeaderMap, header::CONTENT_TYPE, response::Response as HttpResponse};
+use http::{HeaderMap, HeaderValue, header::CONTENT_TYPE, response::Response as HttpResponse};
 use http_body::Body as _;
 use http_body_util::{BodyExt, Collected};
-use magnus::{Error, Module, RArray, RModule, RString, Ruby, Value, scan_args::scan_args};
+use magnus::{
+    DataTypeFunctions, Error, Module, RArray, RModule, RString, Ruby, TypedData, Value,
+    gc::Marker,
+    prelude::*,
+    rb_sys::{AsRawValue, protect},
+    scan_args::scan_args,
+    typed_data::{Obj, Writebarrier},
+    value::Opaque,
+};
 use mime::Mime;
 
 use crate::{
@@ -21,8 +29,21 @@ use crate::{
 };
 
 /// A response from a request.
-#[magnus::wrap(class = "Wreq::Response", free_immediately, size)]
-pub struct Response(ProcessLocal<ResponseInner>);
+#[derive(TypedData)]
+#[magnus(class = "Wreq::Response", free_immediately, size, mark, wb_protected)]
+pub struct Response {
+    inner: ProcessLocal<ResponseInner>,
+    // GC also runs after fork. Mark the Ruby string without touching inherited native state.
+    shared_bytes: Cell<Option<Opaque<RString>>>,
+}
+
+impl DataTypeFunctions for Response {
+    fn mark(&self, marker: &Marker) {
+        if let Some(root) = self.shared_bytes.get() {
+            marker.mark(root);
+        }
+    }
+}
 
 /// Inner response state owned by the process that received it.
 struct ResponseInner {
@@ -51,7 +72,9 @@ enum BodyState {
     /// Unconsumed streaming body still owned by `ResponseState::response`.
     Stream,
     /// Fully read body bytes retained for repeated `bytes`/`text`/`json` calls.
-    Buffered(Bytes),
+    Buffered { bytes: Bytes, returned_bytes: bool },
+    /// The frozen binary string in `Response::shared_bytes` owns the buffered body.
+    Shared,
     /// Body was detached for streaming, closed, or interrupted while reading.
     Consumed,
 }
@@ -91,14 +114,17 @@ impl ResponseState {
 impl Response {
     /// Wrap a received `wreq::Response` without eagerly extracting metadata fields.
     pub(crate) fn from_stream(response: wreq::Response, runtime: RuntimeHandle) -> Self {
-        Response(ProcessLocal::new(ResponseInner {
-            runtime,
-            state: RefCell::new(ResponseState {
-                response: Some(response),
-                content_length: None,
-                body: BodyState::Stream,
+        Self {
+            inner: ProcessLocal::new(ResponseInner {
+                runtime,
+                state: RefCell::new(ResponseState {
+                    response: Some(response),
+                    content_length: None,
+                    body: BodyState::Stream,
+                }),
             }),
-        }))
+            shared_bytes: Cell::new(None),
+        }
     }
 
     /// Borrow shared response state without panicking if re-entered.
@@ -119,7 +145,7 @@ impl Response {
         inner.state.try_borrow_mut().map_err(|_| memory_error(ruby))
     }
 
-    /// Ensure the response body is buffered and return a cheap `Bytes` handle.
+    /// Return owned bytes that a decoder can read without the GVL.
     ///
     /// The future owns the detached body. Only a successful read replaces
     /// `Consumed` with cached bytes.
@@ -129,9 +155,13 @@ impl Response {
     /// Returns `Wreq::MemoryError` for an unavailable body, or propagates
     /// cancellation and transport errors without discarding metadata.
     fn collect_bytes(&self, ruby: &Ruby, inner: &ResponseInner) -> Result<Bytes, Error> {
+        if let Some(root) = self.shared_bytes.get() {
+            // A no-GVL decoder cannot borrow Ruby string storage.
+            return Ok(ruby.get_inner(root).to_bytes());
+        }
         let body = {
             let mut state = Self::borrow_state_mut(ruby, inner)?;
-            if let BodyState::Buffered(bytes) = &state.body {
+            if let BodyState::Buffered { bytes, .. } = &state.body {
                 return Ok(bytes.clone());
             }
             state.detach_body().ok_or_else(|| memory_error(ruby))?
@@ -147,7 +177,10 @@ impl Response {
                 })?
                 .map_err(|err| wreq_error(ruby, err))?
         };
-        Self::borrow_state_mut(ruby, inner)?.body = BodyState::Buffered(bytes.clone());
+        Self::borrow_state_mut(ruby, inner)?.body = BodyState::Buffered {
+            bytes: bytes.clone(),
+            returned_bytes: false,
+        };
         Ok(bytes)
     }
 
@@ -169,7 +202,7 @@ impl Response {
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     #[inline]
     pub fn code(ruby: &Ruby, rb_self: &Self) -> Result<u16, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Ok(Self::borrow_state(ruby, inner)?
             .response(ruby)?
             .status()
@@ -183,7 +216,7 @@ impl Response {
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     #[inline]
     pub fn status(ruby: &Ruby, rb_self: &Self) -> Result<StatusCode, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Ok(StatusCode::from(
             Self::borrow_state(ruby, inner)?.response(ruby)?.status(),
         ))
@@ -196,7 +229,7 @@ impl Response {
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     #[inline]
     pub fn version(ruby: &Ruby, rb_self: &Self) -> Result<Version, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Ok(Version::from_ffi(
             Self::borrow_state(ruby, inner)?.response(ruby)?.version(),
         ))
@@ -209,7 +242,7 @@ impl Response {
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     #[inline]
     pub fn url(ruby: &Ruby, rb_self: &Self) -> Result<String, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Ok(Self::borrow_state(ruby, inner)?
             .response(ruby)?
             .uri()
@@ -223,7 +256,7 @@ impl Response {
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     #[inline]
     pub fn content_length(ruby: &Ruby, rb_self: &Self) -> Result<Option<u64>, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Self::borrow_state(ruby, inner)?.content_length(ruby)
     }
 
@@ -233,7 +266,7 @@ impl Response {
     ///
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     pub fn cookies(ruby: &Ruby, rb_self: &Self) -> Result<RArray, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         let cookies = {
             let state = Self::borrow_state(ruby, inner)?;
             Cookie::extract_headers_cookies(state.response(ruby)?.headers())
@@ -252,7 +285,7 @@ impl Response {
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     #[inline]
     pub fn headers(ruby: &Ruby, rb_self: &Self) -> Result<Headers, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Ok(Headers::from(
             Self::borrow_state(ruby, inner)?
                 .response(ruby)?
@@ -268,7 +301,7 @@ impl Response {
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     #[inline]
     pub fn local_addr(ruby: &Ruby, rb_self: &Self) -> Result<Option<String>, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Ok(Self::borrow_state(ruby, inner)?
             .response(ruby)?
             .local_addr()
@@ -282,7 +315,7 @@ impl Response {
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     #[inline]
     pub fn remote_addr(ruby: &Ruby, rb_self: &Self) -> Result<Option<String>, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Ok(Self::borrow_state(ruby, inner)?
             .response(ruby)?
             .remote_addr()
@@ -295,7 +328,7 @@ impl Response {
     ///
     /// Returns `Wreq::ForkError` when the response belongs to a parent process.
     fn tls_info(ruby: &Ruby, rb_self: &Self) -> Result<Option<TlsInfo>, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         Ok(Self::borrow_state(ruby, inner)?
             .response(ruby)?
             .extensions()
@@ -309,10 +342,61 @@ impl Response {
     /// # Errors
     ///
     /// Returns `Wreq::ForkError`, `Wreq::MemoryError`, `Wreq::InterruptError`,
-    /// or the mapped `wreq` body error.
-    pub fn bytes(ruby: &Ruby, rb_self: &Self) -> Result<Bytes, Error> {
-        let inner = rb_self.0.get(ruby)?;
-        rb_self.collect_bytes(ruby, inner)
+    /// or the mapped `wreq` body error. Returns `ArgumentError` if the body
+    /// exceeds Ruby's maximum string length on this platform.
+    pub fn bytes(ruby: &Ruby, rb_self: Obj<Self>) -> Result<RString, Error> {
+        let inner = rb_self.inner.get(ruby)?;
+        if let Some(root) = rb_self.shared_bytes.get() {
+            return Ok(RString::new_shared(ruby.get_inner(root)));
+        }
+
+        let bytes = rb_self.collect_bytes(ruby, inner)?;
+        let string = binary_string(ruby, &bytes)?;
+        // Avoid allocating a shared root for a small body or a one-time read.
+        let large = bytes.len() >= 4096;
+        drop(bytes);
+        if !large {
+            return Ok(string);
+        }
+        {
+            let mut state = Self::borrow_state_mut(ruby, inner)?;
+            match &mut state.body {
+                BodyState::Buffered { returned_bytes, .. } if !*returned_bytes => {
+                    *returned_bytes = true;
+                    return Ok(string);
+                }
+                BodyState::Buffered { .. } => {}
+                BodyState::Shared => return Ok(string),
+                BodyState::Stream | BodyState::Consumed => return Err(memory_error(ruby)),
+            }
+        }
+        string.freeze();
+        let view = RString::new_shared(string);
+        let mut state = Self::borrow_state_mut(ruby, inner)?;
+        match state.body {
+            BodyState::Buffered { .. } => {
+                let response = state.response.as_mut().ok_or_else(|| memory_error(ruby))?;
+                if matches!(
+                    response.version(),
+                    http::Version::HTTP_10 | http::Version::HTTP_11
+                ) {
+                    // HTTP/1 header values can share the socket buffer with the body.
+                    // Release that buffer when Ruby takes ownership of the body bytes.
+                    for value in response.headers_mut().values_mut() {
+                        if let Ok(mut owned) = HeaderValue::from_bytes(value.as_bytes()) {
+                            owned.set_sensitive(value.is_sensitive());
+                            *value = owned;
+                        }
+                    }
+                }
+                rb_self.shared_bytes.set(Some(string.into()));
+                rb_self.writebarrier(string);
+                state.body = BodyState::Shared;
+            }
+            BodyState::Shared => {}
+            BodyState::Consumed | BodyState::Stream => return Err(memory_error(ruby)),
+        }
+        Ok(view)
     }
 
     /// Get the full response text, honoring `Content-Type` charset or an optional fallback.
@@ -330,7 +414,7 @@ impl Response {
                 .optional
                 .0
         };
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         let encoding = {
             let state = Self::borrow_state(ruby, inner)?;
             resolve_encoding(state.response(ruby)?.headers(), default_encoding)
@@ -348,7 +432,7 @@ impl Response {
     /// Returns `Wreq::DecodingError` for malformed JSON, or `Wreq::ForkError`,
     /// `Wreq::MemoryError`, `Wreq::InterruptError`, and transport errors.
     pub fn json(ruby: &Ruby, rb_self: &Self) -> Result<Value, Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         let bytes = rb_self.collect_bytes(ruby, inner)?;
         match gvl::nogvl(ruby, || serde_json::from_slice::<Json>(&bytes))? {
             Ok(json) => serde_magnus::serialize(ruby, &json),
@@ -371,7 +455,7 @@ impl Response {
             return Err(no_block_given_error(ruby));
         }
 
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         // The Ruby block can fork. Keep the detached body process-local even
         // when a block exception or a non-local return ends iteration.
         let mut stream = ProcessLocal::new(rb_self.take_stream(ruby, inner)?);
@@ -402,12 +486,13 @@ impl Response {
     /// Returns `Wreq::ForkError` before touching a response inherited from the
     /// parent process.
     pub fn close(ruby: &Ruby, rb_self: &Self) -> Result<(), Error> {
-        let inner = rb_self.0.get(ruby)?;
+        let inner = rb_self.inner.get(ruby)?;
         let body = {
             let mut state = Self::borrow_state_mut(ruby, inner)?;
             match state.body {
                 BodyState::Stream => state.detach_body(),
-                BodyState::Buffered(_) => {
+                BodyState::Buffered { .. } | BodyState::Shared => {
+                    rb_self.shared_bytes.set(None);
                     state.body = BodyState::Consumed;
                     None
                 }
@@ -419,6 +504,20 @@ impl Response {
         }
         Ok(())
     }
+}
+
+/// Copy bytes under MRI's exception boundary so a failed Ruby allocation
+/// returns through Rust and releases the caller's native buffer handle.
+fn binary_string(ruby: &Ruby, bytes: &[u8]) -> Result<RString, Error> {
+    if std::ffi::c_long::try_from(bytes.len()).is_err() {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            "response body exceeds Ruby String size limit",
+        ));
+    }
+    let mut string = None;
+    protect(|| string.insert(ruby.str_from_slice(bytes)).as_raw())?;
+    string.ok_or_else(|| memory_error(ruby))
 }
 
 /// Resolve response text encoding matching `wreq::Response::text_with_charset`.
