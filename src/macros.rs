@@ -1,37 +1,14 @@
+// Same-name options use their field as the setter. A different setter must be explicit.
 macro_rules! apply_option {
-    (set_if_some, $builder:expr, $option:expr, $method:ident) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method(value);
-        }
+    ($builder:ident, $options:ident.$field:ident $(, |$value:ident| $arg:expr)?) => {
+        apply_option!($builder, $options.$field => $field $(, |$value| $arg)?);
     };
-    (set_if_some_ref, $builder:expr, $option:expr, $method:ident) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method(&value);
-        }
+    ($builder:ident, $field:expr => $setter:ident) => {
+        apply_option!($builder, $field => $setter, |value| value);
     };
-    (set_if_some_inner, $builder:expr, $option:expr, $method:ident) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method(value.0);
-        }
-    };
-    (set_if_some_into_inner, $builder:expr, $option:expr, $method:ident) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method(value.0.into_inner());
-        }
-    };
-    (set_if_some_map, $builder:expr, $option:expr, $method:ident, $transform:expr) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method($transform(value));
-        }
-    };
-    (set_if_some_map_ref, $builder:expr, $option:expr, $method:ident, $transform:expr) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method($transform(&value));
-        }
-    };
-    (set_if_true, $builder:expr, $option:expr, $method:ident, $default:expr) => {
-        if $option.unwrap_or($default) {
-            $builder = $builder.$method();
+    ($builder:ident, $field:expr => $setter:ident, |$value:ident| $arg:expr) => {
+        if let Some($value) = $field {
+            $builder = $builder.$setter($arg);
         }
     };
 }

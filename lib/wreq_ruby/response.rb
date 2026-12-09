@@ -153,7 +153,8 @@ unless defined?(Wreq)
       # values. Fractional and exponent-form numbers are returned as Float values.
       #
       # @return [Object] Parsed JSON (Hash, Array, String, Integer, Float, Boolean, nil)
-      # @raise [Wreq::DecodingError] if body is not valid JSON
+      # @raise [Wreq::DecodingError] if the body contains invalid JSON. The message
+      #   includes the final response URL and the parser's reason for the failure.
       # @raise [Wreq::ForkError] if the response belongs to the parent process
       # @example
       #   data = response.json
@@ -166,6 +167,8 @@ unless defined?(Wreq)
       # This method allows you to process large HTTP responses efficiently,
       # by yielding each chunk of the body as it arrives, without loading
       # the entire response into memory.
+      # If the block forks, the parent can continue streaming. A child that
+      # returns from the block and resumes iteration raises Wreq::ForkError.
       #
       # @return [nil]
       # @yield [chunk] Each chunk of the response body as a binary String

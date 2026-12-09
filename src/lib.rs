@@ -4,6 +4,7 @@
 #[macro_use]
 mod macros;
 mod arch;
+mod args;
 mod client;
 mod cookie;
 mod emulate;
@@ -11,7 +12,6 @@ mod error;
 mod gvl;
 mod header;
 mod http;
-mod options;
 mod rt;
 mod tls;
 

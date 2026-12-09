@@ -1,19 +1,21 @@
 pub(crate) mod body;
+pub mod resp;
+
 mod ca;
 mod param;
 mod query;
 mod req;
-pub mod resp;
 
 use std::{net::IpAddr, path::PathBuf, time::Duration};
 
 use derive_deftly::Deftly;
 use educe::Educe;
-use magnus::{Module, Object, RHash, RModule, Ruby, Value, function, method, typed_data::Obj};
+use magnus::{Module, Object, RModule, Ruby, Value, function, method, typed_data::Obj};
 use wreq::Proxy;
 
 use crate::{
     arch::{ProcessLocal, SUPPORTS_INTERFACE, SUPPORTS_TCP_USER_TIMEOUT},
+    args::{self, derive_deftly_template_RubyArgs},
     client::{req::Request, resp::Response},
     cookie::Jar,
     emulate::Emulation,
@@ -21,14 +23,14 @@ use crate::{
     gvl,
     header::{Headers, OrigHeaders, UserAgent},
     http::Method,
-    options::{Validator, derive_deftly_template_RubyOptions, parse_optional_hash_args},
     rt::RuntimeHandle,
 };
 
 /// A builder for `Client`.
 #[derive(Educe, Deftly)]
 #[educe(Default)]
-#[derive_deftly(RubyOptions)]
+#[deftly(apply_fields)]
+#[derive_deftly(RubyArgs)]
 struct Builder {
     /// The emulation option for the client.
     emulation: Option<Emulation>,
@@ -67,8 +69,7 @@ struct Builder {
     /// Set the number of retries for TCP keepalive.
     tcp_keepalive_retries: Option<u32>,
     /// Set an optional user timeout for TCP sockets. (in seconds)
-    #[deftly(option(supported = "SUPPORTS_TCP_USER_TIMEOUT"))]
-    #[allow(dead_code)]
+    #[deftly(arg(supported = "SUPPORTS_TCP_USER_TIMEOUT"))]
     tcp_user_timeout: Option<u64>,
     /// Set that all sockets have `NO_DELAY` set.
     tcp_nodelay: Option<bool>,
@@ -113,8 +114,7 @@ struct Builder {
     /// Bind to a local IP Address.
     local_address: Option<IpAddr>,
     /// Bind to an interface by `SO_BINDTODEVICE`.
-    #[deftly(option(supported = "SUPPORTS_INTERFACE"))]
-    #[allow(dead_code)]
+    #[deftly(arg(supported = "SUPPORTS_INTERFACE"))]
     interface: Option<String>,
 
     // ========= Compression options =========
@@ -134,75 +134,45 @@ pub struct Client {
     runtime: RuntimeHandle,
 }
 
-// ===== impl Builder =====
-
-impl Builder {
-    /// Create a new [`Builder`] from a Ruby options Hash.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ArgumentError` for unknown, duplicate, conflicting,
-    /// ineffective, or platform-specific options. Ordinary conversion errors
-    /// retain their Ruby class and include the option name.
-    fn from_hash(ruby: &Ruby, hash: RHash) -> Result<Self, magnus::Error> {
-        Self::parse_ruby_hash(
-            ruby,
-            hash,
-            |raw| {
-                Validator::new(ruby)
-                    .reject_conflicts([
-                        (stringify!(http1_only), raw.is_true_http1_only()),
-                        (stringify!(http2_only), raw.is_true_http2_only()),
-                    ])
-                    .reject_conflicts([
-                        (stringify!(proxy), raw.is_non_nil_proxy()),
-                        (stringify!(no_proxy), raw.is_true_no_proxy()),
-                    ])
-                    .reject_conflicts([
-                        (stringify!(ca_file), raw.is_non_nil_ca_file()),
-                        (stringify!(ca_pem), raw.is_non_nil_ca_pem()),
-                        (
-                            stringify!(additional_ca_file),
-                            raw.is_non_nil_additional_ca_file(),
-                        ),
-                        (
-                            stringify!(additional_ca_pem),
-                            raw.is_non_nil_additional_ca_pem(),
-                        ),
-                    ])
-                    .finish()
-            },
-            |builder| {
-                Validator::new(ruby)
-                    .require_when_present(
-                        stringify!(max_redirects),
-                        builder.max_redirects.is_some(),
-                        builder.allow_redirects == Some(true),
-                        ":allow_redirects to be true",
-                    )
-                    .finish()
-            },
-        )
-    }
-}
-
-// ===== impl Client =====
-
 impl Client {
     /// Create a new [`Client`] with the given keyword arguments.
     ///
     /// # Errors
     ///
-    /// Returns Ruby configuration errors from [`Builder::from_hash`] or the
-    /// native fallible client builder. An inherited cookie provider returns
-    /// `Wreq::ForkError`, and extra positional arguments return `ArgumentError`.
+    /// Extra arguments, unknown or duplicate keys, unsupported options, and
+    /// conflicting or ineffective combinations raise `ArgumentError`. Conversion
+    /// errors retain their Ruby class and name the option. An inherited cookie
+    /// provider raises `Wreq::ForkError`. Native client build errors propagate.
     pub fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, magnus::Error> {
-        let params = parse_optional_hash_args(ruby, args, "client")?
-            .map(|hash| Builder::from_hash(ruby, hash))
-            .transpose()?
-            .unwrap_or_default();
-        let client = Self::build(ruby, params)?;
-        Ok(Self {
+        let params = match args::optional_hash::<Self>(ruby, args)? {
+            None => Builder::default(),
+            Some(hash) => Builder::parse_ruby_hash(
+                ruby,
+                hash,
+                |raw| {
+                    args::reject_conflicts(
+                        ruby,
+                        [raw.http1_only().enabled(), raw.http2_only().enabled()],
+                    )?;
+                    args::reject_conflicts(
+                        ruby,
+                        [raw.proxy().supplied(), raw.no_proxy().enabled()],
+                    )?;
+                    args::reject_conflicts(
+                        ruby,
+                        [
+                            raw.ca_file().supplied(),
+                            raw.ca_pem().supplied(),
+                            raw.additional_ca_file().supplied(),
+                            raw.additional_ca_pem().supplied(),
+                        ],
+                    )
+                },
+                |opts| args::require_enabled!(ruby, opts, max_redirects => allow_redirects),
+            )?,
+        };
+
+        Self::build(ruby, params).map(|client| Self {
             inner: ProcessLocal::new(client),
             runtime: RuntimeHandle::Default,
         })
@@ -225,39 +195,34 @@ impl Client {
     /// Returns `Wreq::ForkError` if the cookie provider belongs to a parent
     /// process or `ArgumentError` if a CA file cannot be read. Native build
     /// failures are mapped only after the GVL has been reacquired.
-    fn build(ruby: &Ruby, mut params: Builder) -> Result<wreq::Client, magnus::Error> {
-        let mut cookie_provider = params
+    fn build(ruby: &Ruby, params: Builder) -> Result<wreq::Client, magnus::Error> {
+        let params = params.into_fields();
+        let cookie_provider = params
             .cookie_provider
-            .take()
             .map(|jar| jar.clone_store(ruby))
             .transpose()?;
-
-        let ca_bundle = params.take_ca_bundle(ruby)?;
+        let ca_bundle = ca::CaBundle::from_options(
+            ruby,
+            params.ca_file,
+            params.ca_pem,
+            params.additional_ca_file,
+            params.additional_ca_pem,
+        )?;
         let result = gvl::nogvl(|| {
             let mut builder = wreq::Client::builder();
 
             // Emulation options.
-            apply_option!(set_if_some_inner, builder, params.emulation, emulation);
+            apply_option!(builder, params.emulation, |value| value.0);
 
             // User agent options.
-            apply_option!(set_if_some_inner, builder, params.user_agent, user_agent);
+            apply_option!(builder, params.user_agent, |value| value.0);
 
             // Headers options.
-            apply_option!(
-                set_if_some_into_inner,
-                builder,
-                params.headers,
-                default_headers
-            );
-            apply_option!(
-                set_if_some_inner,
-                builder,
-                params.orig_headers,
-                orig_headers
-            );
+            apply_option!(builder, params.headers => default_headers, |value| value.0.into_inner());
+            apply_option!(builder, params.orig_headers, |value| value.0);
 
             // Allow redirects options.
-            apply_option!(set_if_some, builder, params.referer, referer);
+            apply_option!(builder, params.referer);
             match params.allow_redirects {
                 Some(false) => {
                     builder = builder.redirect(wreq::redirect::Policy::none());
@@ -266,7 +231,6 @@ impl Client {
                     builder = builder.redirect(
                         params
                             .max_redirects
-                            .take()
                             .map(wreq::redirect::Policy::limited)
                             .unwrap_or_default(),
                     );
@@ -275,121 +239,98 @@ impl Client {
             }
 
             // Cookie options.
-            apply_option!(set_if_some, builder, params.cookie_store, cookie_store);
-            apply_option!(set_if_some, builder, cookie_provider, cookie_provider);
+            apply_option!(builder, params.cookie_store);
+            if let Some(store) = cookie_provider {
+                builder = builder.cookie_provider(store);
+            }
 
             // TCP options.
             apply_option!(
-                set_if_some_map,
                 builder,
                 params.tcp_keepalive,
-                tcp_keepalive,
-                Duration::from_secs
+                |seconds| Duration::from_secs(seconds)
             );
-            apply_option!(
-                set_if_some_map,
-                builder,
-                params.tcp_keepalive_interval,
-                tcp_keepalive_interval,
-                Duration::from_secs
-            );
-            apply_option!(
-                set_if_some,
-                builder,
-                params.tcp_keepalive_retries,
-                tcp_keepalive_retries
-            );
-            #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
-            apply_option!(
-                set_if_some_map,
-                builder,
-                params.tcp_user_timeout,
-                tcp_user_timeout,
-                Duration::from_secs
-            );
-            apply_option!(set_if_some, builder, params.tcp_nodelay, tcp_nodelay);
-            apply_option!(
-                set_if_some,
-                builder,
-                params.tcp_reuse_address,
-                tcp_reuse_address
-            );
+            apply_option!(builder, params.tcp_keepalive_interval, |seconds| {
+                Duration::from_secs(seconds)
+            });
+            apply_option!(builder, params.tcp_keepalive_retries);
+            cfg_select! {
+                any(target_os = "android", target_os = "fuchsia", target_os = "linux") => {
+                    apply_option!(builder, params.tcp_user_timeout, |seconds| Duration::from_secs(seconds));
+                }
+                _ => {
+                    let _ = params.tcp_user_timeout;
+                }
+            }
+            apply_option!(builder, params.tcp_nodelay);
+            apply_option!(builder, params.tcp_reuse_address);
 
             // Timeout options.
-            apply_option!(
-                set_if_some_map,
-                builder,
-                params.timeout,
-                timeout,
-                Duration::from_secs
-            );
-            apply_option!(
-                set_if_some_map,
-                builder,
-                params.connect_timeout,
-                connect_timeout,
-                Duration::from_secs
-            );
-            apply_option!(
-                set_if_some_map,
-                builder,
-                params.read_timeout,
-                read_timeout,
-                Duration::from_secs
-            );
+            apply_option!(builder, params.timeout, |seconds| Duration::from_secs(
+                seconds
+            ));
+            apply_option!(builder, params.connect_timeout, |seconds| {
+                Duration::from_secs(seconds)
+            });
+            apply_option!(builder, params.read_timeout, |seconds| Duration::from_secs(
+                seconds
+            ));
 
             // Pool options.
-            apply_option!(
-                set_if_some_map,
-                builder,
-                params.pool_idle_timeout,
-                pool_idle_timeout,
-                Duration::from_secs
-            );
-            apply_option!(
-                set_if_some,
-                builder,
-                params.pool_max_idle_per_host,
-                pool_max_idle_per_host
-            );
-            apply_option!(set_if_some, builder, params.pool_max_size, pool_max_size);
+            apply_option!(builder, params.pool_idle_timeout, |seconds| {
+                Duration::from_secs(seconds)
+            });
+            apply_option!(builder, params.pool_max_idle_per_host);
+            apply_option!(builder, params.pool_max_size);
 
             // Protocol options.
-            apply_option!(set_if_true, builder, params.http1_only, http1_only, false);
-            apply_option!(set_if_true, builder, params.http2_only, http2_only, false);
-            apply_option!(set_if_some, builder, params.https_only, https_only);
+            if params.http1_only == Some(true) {
+                builder = builder.http1_only();
+            }
+            if params.http2_only == Some(true) {
+                builder = builder.http2_only();
+            }
+            apply_option!(builder, params.https_only);
 
             // TLS options.
-            apply_option!(set_if_some, builder, params.verify, tls_cert_verification);
-            apply_option!(set_if_some, builder, params.tls_info, tls_info);
+            apply_option!(builder, params.verify => tls_cert_verification);
+            apply_option!(builder, params.tls_info);
 
             if let Some(bundle) = ca_bundle {
                 builder = builder.tls_cert_store(bundle.into_cert_store()?);
             }
 
             // Network options.
-            apply_option!(set_if_some, builder, params.proxy, proxy);
-            apply_option!(set_if_true, builder, params.no_proxy, no_proxy, false);
-            apply_option!(set_if_some, builder, params.local_address, local_address);
-            #[cfg(any(
-                target_os = "android",
-                target_os = "fuchsia",
-                target_os = "illumos",
-                target_os = "ios",
-                target_os = "linux",
-                target_os = "macos",
-                target_os = "solaris",
-                target_os = "tvos",
-                target_os = "visionos",
-                target_os = "watchos",
-            ))]
-            apply_option!(set_if_some, builder, params.interface, interface);
+            apply_option!(builder, params.proxy);
+            if params.no_proxy == Some(true) {
+                builder = builder.no_proxy();
+            }
+            apply_option!(builder, params.local_address);
+            cfg_select! {
+                any(
+                    target_os = "android",
+                    target_os = "fuchsia",
+                    target_os = "illumos",
+                    target_os = "ios",
+                    target_os = "linux",
+                    target_os = "macos",
+                    target_os = "solaris",
+                    target_os = "tvos",
+                    target_os = "visionos",
+                    target_os = "watchos",
+                ) => {
+                    apply_option!(builder, params.interface);
+                }
+                _ => {
+                    let _ = params.interface;
+                }
+            }
 
             // Compression options.
-            apply_option!(set_if_some, builder, params.gzip, gzip);
-            apply_option!(set_if_some, builder, params.brotli, brotli);
-            apply_option!(set_if_some, builder, params.deflate, deflate);
-            apply_option!(set_if_some, builder, params.zstd, zstd);
+            apply_option!(builder, params.gzip);
+            apply_option!(builder, params.brotli);
+            apply_option!(builder, params.deflate);
+            apply_option!(builder, params.zstd);
 
             builder.build()
         });

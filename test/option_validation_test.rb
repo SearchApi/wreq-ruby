@@ -75,6 +75,22 @@ class OptionValidationTest < Minitest::Test
     assert_includes error.message, "duplicate option: :timeout"
   end
 
+  def test_request_duplicate_keys_are_rejected_even_when_the_first_value_is_nil
+    error = assert_raises(ArgumentError) do
+      Wreq.get(INVALID_URL, **{"timeout" => nil, :timeout => 1})
+    end
+
+    assert_equal "duplicate option: :timeout", error.message
+  end
+
+  def test_unknown_string_and_symbol_keys_share_one_name
+    error = assert_raises(ArgumentError) do
+      Wreq.get(INVALID_URL, **{"timout" => nil, :history => true, :timout => false})
+    end
+
+    assert_equal "unknown options: :timout, :history", error.message
+  end
+
   def test_non_string_or_symbol_option_key_raises_type_error
     error = assert_raises(TypeError) { Wreq::Client.new({1 => true}) }
 
@@ -212,12 +228,14 @@ class OptionValidationTest < Minitest::Test
   end
 
   def test_client_constructor_rejects_non_hash_and_extra_arguments
-    assert_raises(TypeError) { Wreq::Client.new("ignored") }
+    error = assert_raises(TypeError) { Wreq::Client.new("ignored") }
+    assert_equal "client options must be a Hash", error.message
     assert_raises(ArgumentError) { Wreq::Client.new({}, {}) }
   end
 
   def test_emulation_constructor_rejects_invalid_arguments_and_options
-    assert_raises(TypeError) { Wreq::Emulation.new("ignored") }
+    error = assert_raises(TypeError) { Wreq::Emulation.new("ignored") }
+    assert_equal "emulation options must be a Hash", error.message
     assert_raises(ArgumentError) { Wreq::Emulation.new({}, {}) }
 
     error = assert_raises(ArgumentError) { Wreq::Emulation.new(unknown: true) }
@@ -244,6 +262,14 @@ class OptionValidationTest < Minitest::Test
     assert_includes error.message, ":body"
     assert_includes error.message, ":form"
     assert_includes error.message, ":json"
+  end
+
+  def test_mixed_keys_preserve_json_null_and_ignore_nil_form
+    error = assert_raises(ArgumentError) do
+      Wreq.post(INVALID_URL, **{"json" => nil, :body => "raw", :form => nil})
+    end
+
+    assert_equal "mutually exclusive options: :body, :json", error.message
   end
 
   def test_body_conflict_does_not_consume_sender

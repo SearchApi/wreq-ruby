@@ -3,12 +3,12 @@ use educe::Educe;
 use magnus::{Error, Module, Object, RModule, Ruby, Value, function, method, typed_data::Obj};
 use wreq::IntoEmulation;
 
-use crate::options::{derive_deftly_template_RubyOptions, parse_optional_hash_args};
+use crate::args::{self, derive_deftly_template_RubyArgs};
 
 /// Keyword arguments accepted by `Wreq::Emulation.new`.
 #[derive(Educe, Deftly)]
 #[educe(Default)]
-#[derive_deftly(RubyOptions)]
+#[derive_deftly(RubyArgs)]
 struct Builder {
     /// The browser profile to emulate.
     profile: Option<Obj<Profile>>,
@@ -242,7 +242,7 @@ impl Emulation {
     /// Returns `ArgumentError` for unknown keys or argument count and
     /// `TypeError` for invalid option values.
     fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, Error> {
-        let mut params = parse_optional_hash_args(ruby, args, "emulation")?
+        let mut params = args::optional_hash::<Emulation>(ruby, args)?
             .map(|hash| Builder::from_ruby_hash(ruby, hash))
             .transpose()?
             .unwrap_or_default();

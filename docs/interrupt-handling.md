@@ -77,17 +77,18 @@ Ruby may call the unblock function, or UBF, when another thread interacts with
 the blocked thread. The UBF is a request to stop the native operation. It does
 not identify which Ruby exception, if any, is pending.
 
-The UBF in [`src/gvl.rs`](../src/gvl.rs) must only signal cancellation. It must
-not call Ruby APIs or raise an exception while the GVL is released. The request
-future returns its result as a Rust value. Only after the no-GVL call returns
-to the Ruby-owned thread with the GVL may [`src/rt.rs`](../src/rt.rs) map a
-wreq-owned cancellation to the `Wreq::InterruptError` defined in
-[`src/error.rs`](../src/error.rs).
+The UBF signals a cancellation flag and wakes the native wait. When the wait
+observes cancellation, it drops the future and returns `None`. When the future
+completes, the wait returns `Some(output)`, including any native error.
+See [the cancellation flag and UBF](../src/gvl.rs).
 
-Keep cancellation conversion centralized in `rt::block_on`. Request, response,
-and body operations may call `block_on`, but they must not construct their own
-Ruby cancellation exception. `block_on` returns a future's native error
-unchanged so the caller can convert it after the GVL has been reacquired.
+`RuntimeHandle::block_on_with` resolves the runtime with the GVL held, then
+builds and polls the future without it. If Ruby returns control to the caller
+after reacquiring the GVL, this method maps `None` to `Wreq::InterruptError`.
+It passes a completed future's output back to the caller, which maps any native
+error with the GVL held. Both `RuntimeHandle::block_on` and the default-runtime
+helper `rt::block_on` delegate to this path. See [the runtime entry points](../src/rt.rs)
+and [the Ruby exception mapper](../src/error.rs).
 
 These forms are forbidden for wreq-owned cancellation:
 

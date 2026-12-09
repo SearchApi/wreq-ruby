@@ -1,8 +1,10 @@
 //! JSON conversion at the Ruby request and response boundary.
 //!
-//! Request values are converted from Ruby into an owned [`Json`] tree before
-//! network I/O. Response bodies are deserialized into the same tree by wreq and
-//! then converted back into Ruby values.
+//! Request conversion builds an owned [`Json`] tree from Ruby values before
+//! network I/O. For responses, `Response#json` buffers the body and parses its
+//! bytes with `serde_json::from_slice` without the GVL. With the GVL reacquired,
+//! it maps parser errors to `Wreq::DecodingError` or converts the parsed tree
+//! to Ruby values with `serde_magnus::serialize`.
 //!
 //! The underlying `serde_json` configuration preserves object insertion order
 //! and arbitrary-size integer tokens in both directions.
