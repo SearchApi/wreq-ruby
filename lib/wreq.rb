@@ -58,7 +58,9 @@ unless defined?(Wreq)
     # method. Unknown, ambiguous, ineffective, and unavailable platform options
     # raise ArgumentError. Known values retain the error class from their Ruby
     # or native conversion, such as TypeError or Wreq::BuilderError. Validation
-    # finishes before network I/O.
+    # finishes before network I/O. A missing element in `basic_auth` raises
+    # ArgumentError. Errors in `basic_auth`, `query`, and `form` identify the
+    # failing index or key when available, e.g. `:basic_auth[1]` or `:query.page`.
 
     # Send an HTTP request.
     #

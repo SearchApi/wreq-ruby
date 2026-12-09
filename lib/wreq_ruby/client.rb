@@ -21,6 +21,10 @@ unless defined?(Wreq)
     # path's `to_path` raises Interrupt or SystemExit, the caller receives the
     # original exception. Request validation finishes before network I/O.
     #
+    # A missing element in `basic_auth` raises ArgumentError. Errors in
+    # `basic_auth`, `query`, and `form` identify the failing index or key
+    # when available, e.g. `:basic_auth[1]` or `:query.page`.
+    #
     # A client belongs to the process that created it. An inherited client
     # raises Wreq::ForkError before its connection pool is accessed. Loading
     # the gem before fork is supported, but clients must be created inside the

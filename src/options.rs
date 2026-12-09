@@ -19,6 +19,7 @@ use magnus::{
     typed_data::Obj,
     value::{Qfalse, Qtrue, ReprValue},
 };
+use serde_magnus::options::deserialize_option;
 use wreq::Proxy;
 
 use crate::{
@@ -94,8 +95,8 @@ impl<T: FromRubyOption> OptionSlot for Option<T> {
 ///
 /// # Errors
 ///
-/// Returns `ArgumentError` for out-of-range numeric values or the contextualized
-/// Ruby conversion error for `name`.
+/// Returns `ArgumentError` for malformed values or numeric overflow and
+/// `TypeError` for type mismatches. Errors include the failing option path.
 #[inline]
 pub(crate) fn assign_serde_option<T: DeserializeOwned>(
     slot: &mut Option<T>,
@@ -106,14 +107,7 @@ pub(crate) fn assign_serde_option<T: DeserializeOwned>(
     if value.is_nil() {
         return Ok(());
     }
-    let converted = serde_magnus::deserialize(ruby, value).map_err(|err| {
-        if err.is_kind_of(ruby.exception_range_error()) {
-            argument_error(ruby, format!("invalid value for :{name}: {err}"))
-        } else {
-            option_value_error(name, err)
-        }
-    })?;
-    *slot = Some(converted);
+    *slot = Some(deserialize_option(ruby, name, value)?);
     Ok(())
 }
 

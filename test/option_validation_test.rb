@@ -118,6 +118,42 @@ class OptionValidationTest < Minitest::Test
     assert_includes orig_headers_error.message, ":orig_headers"
   end
 
+  def test_basic_auth_errors_distinguish_tuple_length_from_element_type
+    length_error = assert_raises(ArgumentError) do
+      Wreq.get(INVALID_URL, basic_auth: ["user"])
+    end
+    assert_includes length_error.message, "invalid value for :basic_auth:"
+
+    type_error = assert_raises(TypeError) do
+      Wreq.get(INVALID_URL, basic_auth: ["user", 1])
+    end
+    assert_includes type_error.message, "invalid value for :basic_auth[1]:"
+  end
+
+  def test_invalid_request_parameters_include_the_failing_key
+    client = Wreq::Client.new
+    query_error = assert_raises(ArgumentError) do
+      client.get(INVALID_URL, query: {filter: []})
+    end
+    assert_includes query_error.message, "invalid value for :query.filter:"
+
+    form_error = assert_raises(ArgumentError) do
+      client.post(INVALID_URL, form: {count: 2**256})
+    end
+    assert_includes form_error.message, "invalid value for :form.count:"
+  end
+
+  def test_query_preserves_runtime_error_from_ruby_hash_lookup
+    key = []
+    nested = {key => 1}
+    key.define_singleton_method(:hash) { raise "lookup failed" }
+
+    error = assert_raises(RuntimeError) do
+      Wreq.get(INVALID_URL, query: {filter: nested})
+    end
+    assert_includes error.message, "lookup failed"
+  end
+
   def test_consumed_body_sender_error_preserves_class_and_names_option
     sender = Wreq::BodySender.new(1)
 
