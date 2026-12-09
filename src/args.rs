@@ -1,8 +1,7 @@
 //! Parse Ruby arguments for clients, requests, cookies and emulation.
 //!
-//! Declare each `Option<T>` once. `RubyArgs` derives the String and Symbol key,
-//! diagnostics and conflict checks from the field name. Implement [`FromRubyArg`]
-//! for custom conversions. See the derive template for field attributes.
+//! The [`RubyArgs` template](mod@derive) explains how to declare an option, choose
+//! its conversion phase, and apply it to a native builder.
 
 mod derive;
 mod value;
