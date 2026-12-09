@@ -8,7 +8,8 @@ unless defined?(Wreq)
 
     # System-level and runtime errors
 
-    # Memory allocation failed.
+    # Native state is unavailable, for example when a response body has already
+    # been consumed or another reader has taken its stream.
     class MemoryError < StandardError; end
 
     # The child process tried to use native state created by its parent.
@@ -142,17 +143,16 @@ unless defined?(Wreq)
 
     # Decoding response failed.
     #
-    # Raised when response content cannot be decoded (e.g., invalid UTF-8,
-    # malformed JSON, corrupted compression).
+    # Raised when response content cannot be decoded, for example when
+    # Response#json encounters malformed JSON.
     #
     # @example
+    #   response = client.get("https://example.com/data.json")
+    #   raw = response.bytes
     #   begin
-    #     response = client.get("https://example.com/invalid-utf8")
-    #     response.text  # May raise DecodingError
-    #   rescue Wreq::DecodingError => e
-    #     puts "Decoding error: #{e.message}"
-    #     # Fall back to binary data
-    #     data = response.body
+    #     data = response.json
+    #   rescue Wreq::DecodingError
+    #     data = raw
     #   end
     class DecodingError < StandardError; end
 

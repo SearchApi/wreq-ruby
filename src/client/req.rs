@@ -4,9 +4,12 @@ use derive_deftly::Deftly;
 use educe::Educe;
 use http::header;
 use magnus::{RHash, RString, Ruby, TryConvert, Value, scan_args::scan_args, typed_data::Obj};
-use wreq::{Client, Proxy};
+use wreq::Proxy;
 
-use super::body::{Body, form::Form, json::Json};
+use super::{
+    Client,
+    body::{Body, form::Form, json::Json},
+};
 use crate::{
     arch::SUPPORTS_INTERFACE,
     args::{self, derive_deftly_template_RubyArgs},
@@ -24,7 +27,7 @@ use crate::{
 /// Holds `(method, url)` plus an optional non-empty options Hash so 0-kwarg
 /// requests skip [`Builder`] construction completely, while module-level
 /// requests still validate options before building a default client.
-pub(super) struct Request {
+pub(crate) struct Request {
     method: Method,
     url: String,
     options: Option<RHash>,
@@ -36,7 +39,7 @@ impl Request {
     /// # Errors
     ///
     /// Returns `ArgumentError` for invalid arity or `TypeError` for invalid argument types.
-    pub(super) fn from_url_args(method: Method, args: &[Value]) -> Result<Self, magnus::Error> {
+    pub(crate) fn from_url_args(method: Method, args: &[Value]) -> Result<Self, magnus::Error> {
         // Only Ruby's argument scanner can distinguish a positional Hash from keywords.
         if let [url] = args
             && let Some(url) = RString::from_value(*url)
@@ -60,7 +63,7 @@ impl Request {
     /// # Errors
     ///
     /// Returns `ArgumentError` for invalid arity or `TypeError` for invalid argument types.
-    pub(super) fn from_method_args(args: &[Value]) -> Result<Self, magnus::Error> {
+    pub(crate) fn from_method_args(args: &[Value]) -> Result<Self, magnus::Error> {
         if let [method, url] = args
             && let Some(url) = RString::from_value(*url)
         {
@@ -78,19 +81,16 @@ impl Request {
         })
     }
 
-    /// Validate any options, resolve the native client via `get_client`, and send
-    /// the request in a single no-GVL call.
+    /// Send using the supplied Ruby client, or build a default client for a module call.
     ///
     /// # Errors
     ///
-    /// Returns Ruby option validation errors before calling `get_client`,
-    /// followed by client resolution, `Wreq::ForkError`, `Wreq::InterruptError`,
-    /// or mapped `wreq` errors.
-    pub(super) fn send(
+    /// Options are validated before accessing or building a client. An inherited client
+    /// raises `Wreq::ForkError`. Runtime, interrupt, and transport errors propagate.
+    pub(crate) fn send(
         self,
         ruby: &Ruby,
-        runtime: RuntimeHandle,
-        get_client: impl FnOnce() -> Result<Client, magnus::Error>,
+        client: Option<&Client>,
     ) -> Result<Response, magnus::Error> {
         let Self {
             method,
@@ -99,16 +99,12 @@ impl Request {
         } = self;
 
         match options {
-            None => {
-                let client = get_client()?;
-                send_on_runtime(ruby, runtime, move || {
-                    client.request(method.into_ffi(), &url).send()
-                })
-            }
+            None => send_on_runtime(ruby, client, move |client| {
+                client.request(method.into_ffi(), &url).send()
+            }),
             Some(hash) => {
                 let options = Builder::from_hash(ruby, hash)?.into_fields();
-                let client = get_client()?;
-                send_on_runtime(ruby, runtime, move || {
+                send_on_runtime(ruby, client, move |client| {
                     options
                         .apply_to(client.request(method.into_ffi(), &url))
                         .send()
@@ -125,8 +121,10 @@ impl Request {
 #[deftly(apply_fields)]
 struct Builder {
     /// The emulation option for the request.
+    #[deftly(arg(defer))]
     emulation: Option<Emulation>,
     /// The HTTP version to use for the request.
+    #[deftly(arg(defer))]
     version: Option<Version>,
     /// Whether to allow redirects.
     allow_redirects: Option<bool>,
@@ -143,10 +141,13 @@ struct Builder {
     /// Whether to enable default headers.
     default_headers: Option<bool>,
     /// The headers to use for the request.
+    #[deftly(arg(defer))]
     headers: Option<Headers>,
     /// The original headers to use for the request.
+    #[deftly(arg(defer))]
     orig_headers: Option<OrigHeaders>,
     /// The cookies to use for the request.
+    #[deftly(arg(defer))]
     cookies: Option<Cookies>,
 
     // ========= Authentication options =========
@@ -160,6 +161,7 @@ struct Builder {
 
     // ========= Network options =========
     /// The proxy to use for the request.
+    #[deftly(arg(defer))]
     proxy: Option<Proxy>,
     /// Bind to a local IP Address.
     local_address: Option<IpAddr>,
@@ -185,10 +187,10 @@ struct Builder {
     #[deftly(arg(serde))]
     form: Option<Form>,
     /// The JSON body to use for the request.
-    #[deftly(arg(present))]
+    #[deftly(arg(present, defer))]
     json: Option<Json>,
     /// The body to use for the request.
-    #[deftly(arg(defer))]
+    #[deftly(arg(consume))]
     body: Option<Body>,
 }
 
@@ -216,7 +218,7 @@ impl Builder {
                     ],
                 )
             },
-            |opts| args::require_enabled!(ruby, opts, max_redirects => allow_redirects),
+            |_, opts| args::require_enabled!(ruby, opts, max_redirects => allow_redirects),
         )
     }
 }
@@ -313,18 +315,25 @@ fn non_empty_hash(hash: RHash) -> Option<RHash> {
     (!hash.is_empty()).then_some(hash)
 }
 
-/// Drive a `wreq` request future on `runtime` without the GVL and wrap the response.
+/// Resolve the client under the GVL, then build and poll the request on its runtime.
 fn send_on_runtime<F, Fut>(
     ruby: &Ruby,
-    runtime: RuntimeHandle,
+    client: Option<&Client>,
     make_future: F,
 ) -> Result<Response, magnus::Error>
 where
-    F: FnOnce() -> Fut,
+    F: FnOnce(wreq::Client) -> Fut,
     Fut: Future<Output = wreq::Result<wreq::Response>>,
 {
+    let (client, runtime) = match client {
+        Some(client) => (client.inner.get(ruby)?.clone(), client.runtime.clone()),
+        None => (
+            Client::build(ruby, Default::default())?,
+            RuntimeHandle::Default,
+        ),
+    };
     let response = runtime
-        .block_on_with(ruby, make_future)?
+        .block_on_with(ruby, move || make_future(client))?
         .map_err(|err| wreq_error(ruby, err))?;
 
     Ok(Response::from_stream(response, runtime))

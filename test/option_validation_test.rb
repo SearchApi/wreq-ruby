@@ -364,6 +364,35 @@ class OptionValidationTest < Minitest::Test
     end
   end
 
+  def test_redirect_validation_runs_before_header_conversion
+    headers = Object.new
+    headers.define_singleton_method(:to_a) { raise IOError, "headers converted" }
+
+    [Wreq::Client.method(:new), ->(**options) { Wreq.get(INVALID_URL, **options) }].each do |call|
+      error = assert_raises(ArgumentError) do
+        call.call(headers: headers, max_redirects: 2, allow_redirects: false)
+      end
+      assert_equal "option :max_redirects requires :allow_redirects to be true", error.message
+
+      error = assert_raises(IOError) do
+        call.call(headers: headers, max_redirects: 2, allow_redirects: true)
+      end
+      assert_includes error.message, "headers converted"
+    end
+  end
+
+  def test_scalar_errors_precede_client_conflicts_and_the_request_redirect_rule
+    client_error = assert_raises(TypeError) do
+      Wreq::Client.new(timeout: "slow", http1_only: true, http2_only: true)
+    end
+    assert_includes client_error.message, ":timeout"
+
+    request_error = assert_raises(TypeError) do
+      Wreq.get(INVALID_URL, max_redirects: 2, timeout: "slow")
+    end
+    assert_includes request_error.message, ":timeout"
+  end
+
   def test_unsupported_platform_option_raises_argument_error
     return if RUBY_PLATFORM.match?(/linux|android|fuchsia/)
 

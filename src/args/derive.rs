@@ -1,8 +1,8 @@
 derive_deftly::define_derive_deftly! {
     /// Derive a single-pass parser for structs of `Option<T>` fields.
     /// `present` retains explicit nil (JSON null), `serde` preserves nested error
-    /// paths, `supported` checks platform support and `defer` delays consumption
-    /// until validation succeeds.
+    /// paths and `supported` checks platform support. `defer` runs native
+    /// conversions after option validation, and `consume` transfers ownership last.
     RubyArgs for struct:
 
     ${if tmeta(apply_fields) {
@@ -72,18 +72,18 @@ derive_deftly::define_derive_deftly! {
             ruby: &magnus::Ruby,
             hash: magnus::RHash,
         ) -> Result<Self, magnus::Error> {
-            Self::parse_ruby_hash(ruby, hash, |_| Ok(()), |_| Ok(()))
+            Self::parse_ruby_hash(ruby, hash, |_| Ok(()), |_, _| Ok(()))
         }
 
         /// # Errors
         ///
-        /// Check keys and conflicts before conversion, and dependencies before
-        /// taking ownership of deferred inputs such as a body sender.
+        /// Check keys and raw conflicts before ordinary values, then validate
+        /// option relationships before native conversions can call into Ruby.
         fn parse_ruby_hash(
             ruby: &magnus::Ruby,
             hash: magnus::RHash,
             validate_raw: impl FnOnce(&$< $tname Raw >) -> Result<(), magnus::Error>,
-            validate_parsed: impl FnOnce(&Self) -> Result<(), magnus::Error>,
+            validate_parsed: impl FnOnce(&$< $tname Raw >, &Self) -> Result<(), magnus::Error>,
         ) -> Result<Self, magnus::Error> {
             use $crate::args::fields::Fields as _;
 
@@ -100,9 +100,10 @@ derive_deftly::define_derive_deftly! {
             validate_raw(&raw)?;
 
             let mut parsed = Self::default();
-            ${for fields { ${when not(fmeta(arg(defer)))} $CONVERT }}
-            validate_parsed(&parsed)?;
+            ${for fields { ${when not(any(fmeta(arg(defer)), fmeta(arg(consume))))} $CONVERT }}
+            validate_parsed(&raw, &parsed)?;
             ${for fields { ${when fmeta(arg(defer))} $CONVERT }}
+            ${for fields { ${when fmeta(arg(consume))} $CONVERT }}
             Ok(parsed)
         }
     }

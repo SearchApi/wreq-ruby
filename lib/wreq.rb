@@ -22,7 +22,11 @@ unless defined?(Wreq)
   # An HTTP client backed by a lazily initialized, process-wide Tokio runtime.
   #
   # Pass request options as keywords, e.g. `Wreq.get(url, **options)`.
-  # Passing a positional Hash after the URL raises ArgumentError.
+  # Passing a positional Hash after the URL raises ArgumentError. Option names can
+  # be Strings or Symbols. Supplying both spellings of a known option raises
+  # ArgumentError, even when one value is nil. A nil value usually omits the
+  # option. An explicit `json: nil` sends JSON null and conflicts with a
+  # non-nil `body` or `form`.
   #
   # Loading wreq-ruby before `fork` is supported. The parent must not send a
   # request or perform another operation that starts the runtime before workers

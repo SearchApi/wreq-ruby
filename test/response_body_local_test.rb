@@ -218,12 +218,12 @@ class ResponseBodyLocalTest < Minitest::Test
     end
   end
 
-  def test_buffered_text_releases_gvl
-    assert_decodes_without_gvl("\x80".b * 1_000_000) { |response| response.text("windows-1252") }
+  def test_interrupt_during_buffered_text_decode
+    assert_interruptible_buffered_decode("\x80".b, "\u20AC") { |response| response.text("windows-1252") }
   end
 
-  def test_buffered_json_releases_gvl
-    assert_decodes_without_gvl('"' + ("\\u0061" * 250_000) + '"') { |response| response.json }
+  def test_interrupt_during_buffered_json_decode
+    assert_interruptible_buffered_decode('"\u0061"', "a") { |response| response.json }
   end
 
   def test_options_numeric_bounds_and_rhash_headers
@@ -277,15 +277,25 @@ class ResponseBodyLocalTest < Minitest::Test
 
   private
 
-  def assert_decodes_without_gvl(body)
+  def assert_interruptible_buffered_decode(body, expected)
     raw = "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n".b + body
     with_http_server(raw) do |url|
       response = Wreq.get(url)
-      response.bytes # Exclude network waits from the observation.
-      reader = Thread.new { 5.times { yield response } }
-      Thread.pass while (status = reader.status) == "run"
-      reader.value
-      assert_equal "sleep", status, "expected another Ruby thread to run during decoding"
+      assert_equal body, response.bytes
+
+      # The body is cached, so the next blocking point is the native decoder's GVL release.
+      interrupt = Interrupt.new("stop decoding")
+      returned = false
+      raised = assert_raises(Interrupt) do
+        Thread.handle_interrupt(Interrupt => :on_blocking) do
+          Thread.current.raise(interrupt)
+          yield response
+          returned = true
+        end
+      end
+      assert_same interrupt, raised
+      refute returned, "decode returned before delivering the pending interrupt"
+      assert_equal expected, yield(response)
     end
   end
 

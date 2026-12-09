@@ -12,7 +12,12 @@ unless defined?(Wreq)
     # efficient request reuse.
     #
     # Pass request options as keywords, e.g. `client.get(url, **options)`.
-    # Passing a positional Hash after the URL raises ArgumentError.
+    # Passing a positional Hash after the URL raises ArgumentError. The constructor
+    # also accepts a positional options Hash, as in `Wreq::Client.new(options)`.
+    # Option names can be Strings or Symbols. Supplying both spellings of a known
+    # option raises ArgumentError, even when one value is nil. A nil value usually
+    # omits the option. On requests, an explicit `json: nil` sends JSON null and
+    # conflicts with a non-nil `body` or `form`.
     #
     # Client and request options are limited to the keys listed below. Unknown,
     # ambiguous, ineffective, and unavailable platform options raise

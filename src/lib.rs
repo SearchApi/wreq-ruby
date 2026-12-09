@@ -18,7 +18,7 @@ mod tls;
 use magnus::{Error, Module, Ruby, Value};
 
 use crate::{
-    client::{Client, resp::Response},
+    client::{Request, resp::Response},
     http::Method,
 };
 
@@ -28,55 +28,55 @@ const VERSION: &str = include_str!("../VERSION");
 /// Send a HTTP request.
 #[inline]
 pub fn request(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_with_default_client(ruby, args)
+    Request::from_method_args(args)?.send(ruby, None)
 }
 
 /// Send a GET request.
 #[inline]
 pub fn get(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::execute_with_default_client(ruby, Method::GET, args)
+    Request::from_url_args(Method::GET, args)?.send(ruby, None)
 }
 
 /// Send a POST request.
 #[inline]
 pub fn post(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::execute_with_default_client(ruby, Method::POST, args)
+    Request::from_url_args(Method::POST, args)?.send(ruby, None)
 }
 
 /// Send a PUT request.
 #[inline]
 pub fn put(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::execute_with_default_client(ruby, Method::PUT, args)
+    Request::from_url_args(Method::PUT, args)?.send(ruby, None)
 }
 
 /// Send a DELETE request.
 #[inline]
 pub fn delete(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::execute_with_default_client(ruby, Method::DELETE, args)
+    Request::from_url_args(Method::DELETE, args)?.send(ruby, None)
 }
 
 /// Send a HEAD request.
 #[inline]
 pub fn head(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::execute_with_default_client(ruby, Method::HEAD, args)
+    Request::from_url_args(Method::HEAD, args)?.send(ruby, None)
 }
 
 /// Send an OPTIONS request.
 #[inline]
 pub fn options(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::execute_with_default_client(ruby, Method::OPTIONS, args)
+    Request::from_url_args(Method::OPTIONS, args)?.send(ruby, None)
 }
 
 /// Send a TRACE request.
 #[inline]
 pub fn trace(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::execute_with_default_client(ruby, Method::TRACE, args)
+    Request::from_url_args(Method::TRACE, args)?.send(ruby, None)
 }
 
 /// Send a PATCH request.
 #[inline]
 pub fn patch(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::execute_with_default_client(ruby, Method::PATCH, args)
+    Request::from_url_args(Method::PATCH, args)?.send(ruby, None)
 }
 
 /// wreq ruby binding
