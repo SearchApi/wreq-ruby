@@ -73,6 +73,12 @@ sequence:
 4. Reacquire the GVL.
 5. Handle interrupts received while the callback was running.
 
+Both `gvl::nogvl` and `gvl::nogvl_cancellable` wrap this call in Magnus
+`protect`. The calling Rust frame owns the closure until the callback starts
+and holds its output until the second interrupt check succeeds. If Ruby jumps
+at either check, Rust drops the uncalled closure or the completed output before
+Magnus propagates the original exception or resumes thread termination.
+
 Ruby may call the unblock function, or UBF, when another thread interacts with
 the blocked thread. The UBF is a request to stop the native operation. It does
 not identify which Ruby exception, if any, is pending.

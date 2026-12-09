@@ -46,8 +46,9 @@ impl RuntimeHandle {
     /// # Errors
     ///
     /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
-    /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized,
-    /// or `Wreq::InterruptError` if Ruby interrupts the operation.
+    /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized, or
+    /// `Wreq::InterruptError` for native cancellation. Ruby exceptions and
+    /// thread termination propagate through the no-GVL boundary.
     pub(crate) fn block_on<F>(&self, ruby: &Ruby, future: F) -> Result<F::Output, magnus::Error>
     where
         F: Future,
@@ -64,8 +65,9 @@ impl RuntimeHandle {
     /// # Errors
     ///
     /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
-    /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized,
-    /// or `Wreq::InterruptError` if Ruby interrupts the operation.
+    /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized, or
+    /// `Wreq::InterruptError` for native cancellation. Ruby exceptions and
+    /// thread termination take precedence over the future's outcome.
     pub(crate) fn block_on_with<F, Fut>(
         &self,
         ruby: &Ruby,
@@ -76,13 +78,13 @@ impl RuntimeHandle {
         Fut: Future,
     {
         let runtime = self.resolve(ruby)?;
-        let result = gvl::nogvl_cancellable(|flag| {
+        let result = gvl::nogvl_cancellable(ruby, |flag| {
             let future = {
                 let _enter = runtime.enter();
                 make_future()
             };
             runtime.block_on(flag.run(future))
-        });
+        })?;
 
         result.ok_or_else(|| interrupt_error(ruby))
     }
@@ -128,8 +130,9 @@ fn default_runtime(ruby: &Ruby) -> Result<&'static TokioRuntime, magnus::Error> 
 /// # Errors
 ///
 /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
-/// `Wreq::BuilderError` if the Tokio runtime cannot be initialized,
-/// or `Wreq::InterruptError` if Ruby interrupts the operation.
+/// `Wreq::BuilderError` if the Tokio runtime cannot be initialized, or
+/// `Wreq::InterruptError` for native cancellation. Ruby exceptions and
+/// thread termination propagate through the no-GVL boundary.
 pub(crate) fn block_on<F>(ruby: &Ruby, future: F) -> Result<F::Output, magnus::Error>
 where
     F: Future,

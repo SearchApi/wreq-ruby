@@ -211,7 +211,7 @@ impl Client {
             params.additional_ca_file,
             params.additional_ca_pem,
         )?;
-        let result = gvl::nogvl(|| {
+        let result = gvl::nogvl(ruby, || {
             let mut builder = wreq::Client::builder();
 
             // Emulation options.
@@ -336,7 +336,7 @@ impl Client {
             apply_option!(builder, params.zstd);
 
             builder.build()
-        });
+        })?;
 
         // Ruby exceptions must be created after the GVL has been reacquired.
         result.map_err(|err| wreq_error(ruby, err))
