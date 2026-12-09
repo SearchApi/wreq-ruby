@@ -127,6 +127,13 @@ class CookieTest < Minitest::Test
     assert_equal "sid=abc", c.to_s
   end
 
+  def test_cookie_string_options_use_symbol_names
+    cookie = Wreq::Cookie.new("sid", "abc", domain: :"example.com", path: :"/my_path")
+
+    assert_equal "example.com", cookie.domain
+    assert_equal "/my_path", cookie.path
+  end
+
   def test_cookie_new_full_attributes
     exp = Time.utc(2030, 1, 1, 0, 0, Rational(123_456_789, 1_000_000_000))
     c = Wreq::Cookie.new("sess", "v",

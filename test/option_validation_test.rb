@@ -110,6 +110,20 @@ class OptionValidationTest < Minitest::Test
     assert_includes error.message, ":timout"
   end
 
+  def test_symbol_local_address_still_requires_a_valid_ip
+    assert_instance_of Wreq::Client, Wreq::Client.new(local_address: :"127.0.0.1")
+    error = assert_raises(ArgumentError) { Wreq.get(INVALID_URL, local_address: :invalid) }
+    assert_includes error.message, ":local_address"
+  end
+
+  def test_string_options_do_not_coerce_arbitrary_objects
+    value = Object.new
+    value.define_singleton_method(:to_str) { "token" }
+
+    error = assert_raises(TypeError) { Wreq.get(INVALID_URL, bearer_auth: value) }
+    assert_includes error.message, ":bearer_auth"
+  end
+
   def test_invalid_known_values_name_the_option
     timeout_error = assert_raises(TypeError) do
       Wreq::Client.new(timeout: "slow")
