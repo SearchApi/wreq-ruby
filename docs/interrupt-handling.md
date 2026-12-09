@@ -90,6 +90,12 @@ error with the GVL held. Both `RuntimeHandle::block_on` and the default-runtime
 helper `rt::block_on` delegate to this path. See [the runtime entry points](../src/rt.rs)
 and [the Ruby exception mapper](../src/error.rs).
 
+Once the response body is buffered, `Response#text` and `Response#json` release
+the GVL to decode the bytes synchronously. Other Ruby threads can run during
+decoding. If another thread calls `Thread#raise` or `Thread#kill` during that
+step, the decoder finishes before Ruby delivers the interrupt. The buffered
+bytes remain available to subsequent reads.
+
 These forms are forbidden for wreq-owned cancellation:
 
 ```rust

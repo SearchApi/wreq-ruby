@@ -1,24 +1,122 @@
+//! `RubyArgs` parses a Ruby options Hash into a struct of named `Option<T>` fields.
+//! An empty Hash returns `Self::default()`, so every field should default to
+//! `None`. A nonempty Hash is scanned once, with one slot per Rust field name.
+//!
+//! # Examples
+//!
+//! ## Add a request option
+//!
+//! The request's `gzip` field accepts both `:gzip` and `"gzip"`. Passing both
+//! keys raises a duplicate-option error, even when the first value is `nil`.
+//! This example uses the same private macros as `client/req.rs`.
+//!
+//! ```rust,ignore
+//! use crate::args::derive_deftly_template_RubyArgs;
+//! use derive_deftly::Deftly;
+//! use magnus::{Error, RHash, Ruby};
+//!
+//! #[derive(Default, Deftly)]
+//! #[derive_deftly(RubyArgs)]
+//! struct Compression {
+//!     gzip: Option<bool>,
+//! }
+//!
+//! fn configure(
+//!     ruby: &Ruby,
+//!     hash: RHash,
+//!     mut builder: wreq::RequestBuilder,
+//! ) -> Result<wreq::RequestBuilder, Error> {
+//!     let opts = Compression::from_ruby_hash(ruby, hash)?;
+//!     apply_option!(builder, opts.gzip);
+//!     Ok(builder)
+//! }
+//! ```
+//!
+//! Omitting `gzip` leaves the native setting alone. Passing `gzip: false`
+//! calls the setter with `false`. For a new value type, implement
+//! [`FromRubyArg`](super::FromRubyArg) or use `serde` as described below.
+//! Put request setters in `Builder::apply_to` and client-wide setters in
+//! `Client::build`, in the order wreq should receive them. Both builders use
+//! `#[deny(dead_code)]` to catch fields that are parsed but never read.
+//! Document request options in both `lib/wreq.rb` and `lib/wreq_ruby/client.rb`.
+//!
+//! ## Check conflicting options before taking a request body
+//!
+//! A caller can pass a body or JSON. An explicit `json: nil` counts as JSON
+//! null, so it conflicts with a supplied body. Checking the two raw fields
+//! first leaves a `BodySender` available for another request if validation fails.
+//!
+//! ```rust,ignore
+//! use crate::args::{derive_deftly_template_RubyArgs, reject_conflicts};
+//! use crate::client::body::{Body, json::Json};
+//! use derive_deftly::Deftly;
+//! use magnus::{Error, RHash, Ruby};
+//!
+//! #[derive(Default, Deftly)]
+//! #[derive_deftly(RubyArgs)]
+//! struct Payload {
+//!     #[deftly(arg(present, defer))]
+//!     json: Option<Json>,
+//!     #[deftly(arg(consume))]
+//!     body: Option<Body>,
+//! }
+//!
+//! impl Payload {
+//!     fn from_hash(ruby: &Ruby, hash: RHash) -> Result<Self, Error> {
+//!         Self::parse_ruby_hash(
+//!             ruby,
+//!             hash,
+//!             |raw| reject_conflicts(ruby, [raw.body().supplied(), raw.json().supplied()]),
+//!             |_| Ok(()),
+//!         )
+//!     }
+//! }
+//! ```
+//!
+//! # Field attributes
+//!
+//! Write attributes inside `#[deftly(arg(...))]`. A plain field needs none.
+//!
+//! - `present` passes an explicit `nil` to the converter. By default `nil` acts
+//!   like an omitted field. The request's `json` uses `present, defer` so
+//!   `json: nil` sends JSON null.
+//! - `serde` deserializes a structured value through Serde. For example,
+//!   `query` retains the path to a nested conversion error.
+//! - `supported = "SUPPORTS_INTERFACE"` checks a boolean at the given Rust path
+//!   before converting a supplied value. Guard the platform-specific setter
+//!   separately, as `Builder::apply_to` does for `interface`.
+//! - `requires_enabled = "allow_redirects"` requires the named `Option<bool>` to
+//!   be `Some(true)` when the dependent field is set. Put it on that field, such
+//!   as `max_redirects`. Both fields must be converted in the ordinary phase.
+//! - `defer` runs conversion after option validation. Converting `headers` may
+//!   invoke Ruby's `to_a`, so a redirect error must be reported first.
+//! - `consume` runs an ownership-taking conversion last. Converting a
+//!   `BodySender` takes its receiver once. Ruby can still push data or close
+//!   the sender. Use only one of `defer` and `consume` on a field.
+//!
+//! # Validation and error order
+//!
+//! Cookie and Emulation use `from_ruby_hash(ruby, hash)`. For cross-field
+//! conflicts, `parse_ruby_hash(ruby, hash, before_values, after_values)` exposes
+//! the raw fields to both callbacks. `supplied()` follows the field's `nil`
+//! policy, so `body: nil` is absent and `json: nil` is supplied. Use
+//! `raw.flag().enabled()` to check for an explicit Ruby `true`.
+//!
+//! 1. Scan keys, check platform support, then run `before_values`. Request checks
+//!    mutually exclusive body formats and authentication options here.
+//! 2. Convert ordinary fields, run `after_values`, then check `requires_enabled`.
+//!    Client checks HTTP, proxy and CA conflicts here so a bad scalar value
+//!    such as `timeout: "slow"` is reported first.
+//! 3. Convert `defer` fields, then `consume` fields. Each phase follows declaration
+//!    order. Construct the typed struct after validation so the checks themselves
+//!    cannot count as reads of fields that still need a native setter.
+//!
+//! When changing these phases, exercise competing errors and sender ownership.
+//! Examples are in `test/option_validation_test.rb`.
+
 derive_deftly::define_derive_deftly! {
     /// Derive a single-pass parser for structs of `Option<T>` fields.
-    /// `present` retains explicit nil (JSON null), `serde` preserves nested error
-    /// paths, `supported` checks platform support and `defer` delays consumption
-    /// until validation succeeds.
     RubyArgs for struct:
-
-    ${if tmeta(apply_fields) {
-        // Only the application step reads these fields, so validation cannot mask a missing setter.
-        #[deny(dead_code)]
-        struct $< $tname Fields > {
-            $( $fname: $ftype, )
-        }
-
-        impl $ttype {
-            #[inline]
-            fn into_fields(self) -> $< $tname Fields > {
-                $< $tname Fields > { $( $fname: self.$fname, ) }
-            }
-        }
-    }}
 
     #[derive(Default)]
     struct $< $tname Raw > {
@@ -51,14 +149,18 @@ derive_deftly::define_derive_deftly! {
         )
     }
 
+    ${define PARSED $< parsed_ $fname >}
+    ${define REQUIRED_FLAG $< ${fmeta(arg(requires_enabled)) as ident} >}
     ${define CONVERT {
-        if let Some((name, value)) = raw.$fname().into_parts() {
-            parsed.$fname = Some(${if fmeta(arg(serde)) {
+        let $PARSED: $ftype = if let Some((name, value)) = raw.$fname().into_parts() {
+            Some(${if fmeta(arg(serde)) {
                 ::serde_magnus::options::deserialize_option(ruby, name, value)?
             } else {
                 $crate::args::fields::convert(ruby, name, value)?
-            }});
-        }
+            }})
+        } else {
+            None
+        };
     }}
 
     impl $ttype {
@@ -77,13 +179,13 @@ derive_deftly::define_derive_deftly! {
 
         /// # Errors
         ///
-        /// Check keys and conflicts before conversion, and dependencies before
-        /// taking ownership of deferred inputs such as a body sender.
+        /// Check keys and raw conflicts before ordinary values, then validate
+        /// option relationships before native conversions can call into Ruby.
         fn parse_ruby_hash(
             ruby: &magnus::Ruby,
             hash: magnus::RHash,
-            validate_raw: impl FnOnce(&$< $tname Raw >) -> Result<(), magnus::Error>,
-            validate_parsed: impl FnOnce(&Self) -> Result<(), magnus::Error>,
+            before_values: impl FnOnce(&$< $tname Raw >) -> Result<(), magnus::Error>,
+            after_values: impl FnOnce(&$< $tname Raw >) -> Result<(), magnus::Error>,
         ) -> Result<Self, magnus::Error> {
             use $crate::args::fields::Fields as _;
 
@@ -97,13 +199,26 @@ derive_deftly::define_derive_deftly! {
                 ${when fmeta(arg(supported))}
                 raw.$fname().check_supported(ruby, ${fmeta(arg(supported)) as path})?;
             )
-            validate_raw(&raw)?;
+            before_values(&raw)?;
 
-            let mut parsed = Self::default();
-            ${for fields { ${when not(fmeta(arg(defer)))} $CONVERT }}
-            validate_parsed(&parsed)?;
+            // Validate locals so only the application step reads the finished builder's fields.
+            ${for fields { ${when not(any(fmeta(arg(defer)), fmeta(arg(consume))))} $CONVERT }}
+            after_values(&raw)?;
+            $(
+                ${when fmeta(arg(requires_enabled))}
+                if $PARSED.is_some() && $< parsed_ $REQUIRED_FLAG > != Some(true) {
+                    return Err($crate::error::argument_error(
+                        ruby,
+                        format!(
+                            "option :{} requires :{} to be true",
+                            stringify!($fname), stringify!($REQUIRED_FLAG),
+                        ),
+                    ));
+                }
+            )
             ${for fields { ${when fmeta(arg(defer))} $CONVERT }}
-            Ok(parsed)
+            ${for fields { ${when fmeta(arg(consume))} $CONVERT }}
+            Ok(Self { $( $fname: $PARSED, ) })
         }
     }
 }

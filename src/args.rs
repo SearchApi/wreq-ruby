@@ -1,8 +1,7 @@
 //! Parse Ruby arguments for clients, requests, cookies and emulation.
 //!
-//! Declare each `Option<T>` once. `RubyArgs` derives the String and Symbol key,
-//! diagnostics and conflict checks from the field name. Implement [`FromRubyArg`]
-//! for custom conversions. See the derive template for field attributes.
+//! The [`RubyArgs` template](mod@derive) explains how to declare an option, choose
+//! its conversion phase, and apply it to a native builder.
 
 mod derive;
 mod value;
@@ -61,25 +60,3 @@ pub(crate) fn reject_conflicts<const N: usize>(
     }
     Err(argument_error(ruby, message))
 }
-
-/// Reference both fields directly so a rename also updates the diagnostic.
-macro_rules! require_enabled {
-    ($ruby:expr, $opts:ident, $field:ident => $flag:ident) => {
-        if $opts.$field.is_some() && $opts.$flag != Some(true) {
-            Err($crate::error::argument_error(
-                $ruby,
-                concat!(
-                    "option :",
-                    stringify!($field),
-                    " requires :",
-                    stringify!($flag),
-                    " to be true"
-                ),
-            ))
-        } else {
-            Ok(())
-        }
-    };
-}
-
-pub(crate) use require_enabled;

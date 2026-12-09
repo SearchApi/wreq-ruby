@@ -1,10 +1,10 @@
 pub(crate) mod body;
+pub mod req;
 pub mod resp;
 
 mod ca;
 mod param;
 mod query;
-mod req;
 
 use std::{net::IpAddr, path::PathBuf, time::Duration};
 
@@ -27,30 +27,36 @@ use crate::{
 };
 
 /// A builder for `Client`.
+#[deny(dead_code)]
 #[derive(Educe, Deftly)]
 #[educe(Default)]
-#[deftly(apply_fields)]
 #[derive_deftly(RubyArgs)]
 struct Builder {
     /// The emulation option for the client.
+    #[deftly(arg(defer))]
     emulation: Option<Emulation>,
     /// The user agent to use for the client.
+    #[deftly(arg(defer))]
     user_agent: Option<UserAgent>,
     /// The headers to use for the client.
+    #[deftly(arg(defer))]
     headers: Option<Headers>,
     /// The original headers to use for the client.
+    #[deftly(arg(defer))]
     orig_headers: Option<OrigHeaders>,
     /// Whether to use referer.
     referer: Option<bool>,
     /// Whether to allow redirects.
     allow_redirects: Option<bool>,
     /// The maximum number of redirects to follow.
+    #[deftly(arg(requires_enabled = "allow_redirects"))]
     max_redirects: Option<usize>,
 
     // ========= Cookie options =========
     /// Whether to use cookie store.
     cookie_store: Option<bool>,
     /// Whether to use cookie store provider.
+    #[deftly(arg(defer))]
     cookie_provider: Option<Obj<Jar>>,
 
     // ========= Timeout options =========
@@ -98,10 +104,12 @@ struct Builder {
     /// Whether to retain peer certificate data on responses.
     tls_info: Option<bool>,
     /// Path to a PEM CA bundle that replaces the default trust store.
+    #[deftly(arg(defer))]
     ca_file: Option<PathBuf>,
     /// Raw PEM certificate content that replaces the default trust store.
     ca_pem: Option<String>,
     /// Path to a PEM CA bundle added to the TLS backend's default certificate paths.
+    #[deftly(arg(defer))]
     additional_ca_file: Option<PathBuf>,
     /// Raw PEM certificate content added to the TLS backend's default certificate paths.
     additional_ca_pem: Option<String>,
@@ -110,6 +118,7 @@ struct Builder {
     /// Whether to disable the proxy for the client.
     no_proxy: Option<bool>,
     /// The proxy to use for the client.
+    #[deftly(arg(defer))]
     proxy: Option<Proxy>,
     /// Bind to a local IP Address.
     local_address: Option<IpAddr>,
@@ -128,6 +137,11 @@ struct Builder {
     zstd: Option<bool>,
 }
 
+/// An HTTP client for sending requests from Ruby.
+///
+/// Reuse a client across requests to share its connection pool and configuration.
+/// The pool belongs to the process that created it. Using the client after
+/// inheriting it through `fork` raises `Wreq::ForkError`.
 #[magnus::wrap(class = "Wreq::Client", free_immediately, size)]
 pub struct Client {
     inner: ProcessLocal<wreq::Client>,
@@ -149,6 +163,7 @@ impl Client {
             Some(hash) => Builder::parse_ruby_hash(
                 ruby,
                 hash,
+                |_| Ok(()),
                 |raw| {
                     args::reject_conflicts(
                         ruby,
@@ -168,7 +183,6 @@ impl Client {
                         ],
                     )
                 },
-                |opts| args::require_enabled!(ruby, opts, max_redirects => allow_redirects),
             )?,
         };
 
@@ -176,16 +190,6 @@ impl Client {
             inner: ProcessLocal::new(client),
             runtime: RuntimeHandle::Default,
         })
-    }
-
-    /// Build the default client through the same fallible path as `new`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Wreq::BuilderError`, `Wreq::TlsError`, or another mapped native
-    /// initialization error without unwinding through Ruby.
-    pub(crate) fn default_client(ruby: &Ruby) -> Result<wreq::Client, magnus::Error> {
-        Self::build(ruby, Builder::default())
     }
 
     /// Apply validated parameters and build the native client without the GVL.
@@ -196,7 +200,6 @@ impl Client {
     /// process or `ArgumentError` if a CA file cannot be read. Native build
     /// failures are mapped only after the GVL has been reacquired.
     fn build(ruby: &Ruby, params: Builder) -> Result<wreq::Client, magnus::Error> {
-        let params = params.into_fields();
         let cookie_provider = params
             .cookie_provider
             .map(|jar| jar.clone_store(ruby))
@@ -338,110 +341,61 @@ impl Client {
         // Ruby exceptions must be created after the GVL has been reacquired.
         result.map_err(|err| wreq_error(ruby, err))
     }
-
-    /// Clone the native client handle in the process that created it.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Wreq::ForkError` when the client was inherited from a parent
-    /// process.
-    fn native_client(&self, ruby: &Ruby) -> Result<wreq::Client, magnus::Error> {
-        self.inner.get(ruby).cloned()
-    }
 }
 
 impl Client {
-    /// Send a request through a newly built default client.
-    ///
-    /// Request arguments are validated before the native client is built, so
-    /// invalid options fail without initializing a connection pool.
-    pub(crate) fn request_with_default_client(
-        ruby: &Ruby,
-        args: &[Value],
-    ) -> Result<Response, magnus::Error> {
-        Request::from_method_args(args)?
-            .send(ruby, RuntimeHandle::Default, || Self::default_client(ruby))
-    }
-
-    /// Send a request with `method` through a newly built default client.
-    ///
-    /// Request arguments are validated before the native client is built, so
-    /// invalid options fail without initializing a connection pool.
-    pub(crate) fn execute_with_default_client(
-        ruby: &Ruby,
-        method: Method,
-        args: &[Value],
-    ) -> Result<Response, magnus::Error> {
-        Request::from_url_args(method, args)?
-            .send(ruby, RuntimeHandle::Default, || Self::default_client(ruby))
-    }
-
-    /// Send a request with a fixed HTTP method on this client.
-    #[inline]
-    fn execute(
-        &self,
-        ruby: &Ruby,
-        method: Method,
-        args: &[Value],
-    ) -> Result<Response, magnus::Error> {
-        Request::from_url_args(method, args)?
-            .send(ruby, self.runtime.clone(), || self.native_client(ruby))
-    }
-
     /// Send a HTTP request.
     #[inline]
     pub fn request(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        Request::from_method_args(args)?.send(ruby, rb_self.runtime.clone(), || {
-            rb_self.native_client(ruby)
-        })
+        Request::from_method_args(args)?.send(ruby, rb_self)
     }
 
     /// Send a GET request.
     #[inline]
     pub fn get(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        rb_self.execute(ruby, Method::GET, args)
+        Request::from_url_args(Method::GET, args)?.send(ruby, rb_self)
     }
 
     /// Send a POST request.
     #[inline]
     pub fn post(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        rb_self.execute(ruby, Method::POST, args)
+        Request::from_url_args(Method::POST, args)?.send(ruby, rb_self)
     }
 
     /// Send a PUT request.
     #[inline]
     pub fn put(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        rb_self.execute(ruby, Method::PUT, args)
+        Request::from_url_args(Method::PUT, args)?.send(ruby, rb_self)
     }
 
     /// Send a DELETE request.
     #[inline]
     pub fn delete(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        rb_self.execute(ruby, Method::DELETE, args)
+        Request::from_url_args(Method::DELETE, args)?.send(ruby, rb_self)
     }
 
     /// Send a HEAD request.
     #[inline]
     pub fn head(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        rb_self.execute(ruby, Method::HEAD, args)
+        Request::from_url_args(Method::HEAD, args)?.send(ruby, rb_self)
     }
 
     /// Send an OPTIONS request.
     #[inline]
     pub fn options(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        rb_self.execute(ruby, Method::OPTIONS, args)
+        Request::from_url_args(Method::OPTIONS, args)?.send(ruby, rb_self)
     }
 
     /// Send a TRACE request.
     #[inline]
     pub fn trace(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        rb_self.execute(ruby, Method::TRACE, args)
+        Request::from_url_args(Method::TRACE, args)?.send(ruby, rb_self)
     }
 
     /// Send a PATCH request.
     #[inline]
     pub fn patch(ruby: &Ruby, rb_self: &Self, args: &[Value]) -> Result<Response, magnus::Error> {
-        rb_self.execute(ruby, Method::PATCH, args)
+        Request::from_url_args(Method::PATCH, args)?.send(ruby, rb_self)
     }
 }
 
