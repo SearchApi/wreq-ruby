@@ -5,11 +5,7 @@ use encoding_rs::{Encoding, UTF_8};
 use http::{HeaderMap, header::CONTENT_TYPE, response::Response as HttpResponse};
 use http_body::Body as _;
 use http_body_util::{BodyExt, Collected};
-use magnus::{
-    Error, Module, RArray, RModule, RString, Ruby, Value,
-    rb_sys::{AsRawValue, protect},
-    scan_args::scan_args,
-};
+use magnus::{Error, Module, RArray, RModule, RString, Ruby, Value, scan_args::scan_args};
 use mime::Mime;
 
 use crate::{
@@ -340,7 +336,7 @@ impl Response {
             resolve_encoding(state.response(ruby)?.headers(), default_encoding)
         };
         let bytes = rb_self.collect_bytes(ruby, inner)?;
-        let (text, _, _) = decode_without_gvl(ruby, || encoding.decode(&bytes))?;
+        let (text, _, _) = gvl::nogvl(ruby, || encoding.decode(&bytes))?;
         Ok(ruby.str_new(text.as_ref()))
     }
 
@@ -354,7 +350,7 @@ impl Response {
     pub fn json(ruby: &Ruby, rb_self: &Self) -> Result<Value, Error> {
         let inner = rb_self.0.get(ruby)?;
         let bytes = rb_self.collect_bytes(ruby, inner)?;
-        match decode_without_gvl(ruby, || serde_json::from_slice::<Json>(&bytes))? {
+        match gvl::nogvl(ruby, || serde_json::from_slice::<Json>(&bytes))? {
             Ok(json) => serde_magnus::serialize(ruby, &json),
             Err(err) => {
                 let uri = Self::url(ruby, rb_self)?;
@@ -419,26 +415,10 @@ impl Response {
             }
         };
         if let Some(body) = body {
-            gvl::nogvl(move || drop(body));
+            gvl::nogvl(ruby, move || drop(body))?;
         }
         Ok(())
     }
-}
-
-/// Run a native decoder without the GVL while retaining ownership across MRI's interrupt checks.
-///
-/// # Errors
-///
-/// Returns the Ruby exception or jump from entering or leaving the no-GVL call.
-fn decode_without_gvl<T>(ruby: &Ruby, mut decode: impl FnMut() -> T) -> Result<T, Error> {
-    // MRI can jump before invoking the callback or after it has stored its output.
-    // Both the decoder and its output live outside protect so Rust drops them in either case.
-    let mut output = None;
-    protect(|| {
-        gvl::nogvl(|| output = Some(decode()));
-        ruby.qnil().as_raw()
-    })?;
-    output.ok_or_else(|| Error::new(ruby.exception_runtime_error(), "no-GVL decoder did not run"))
 }
 
 /// Resolve response text encoding matching `wreq::Response::text_with_charset`.
@@ -496,47 +476,4 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
     response.define_method("close", magnus::method!(Response::close, 0))?;
     response.define_method("tls_info", magnus::method!(Response::tls_info, 0))?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{
-        sync::{Arc, mpsc},
-        time::Duration,
-    };
-
-    use magnus::{Ruby, Value, prelude::*};
-
-    use super::decode_without_gvl;
-    use crate::gvl;
-
-    #[test]
-    fn interrupted_decode_drops_its_capture_and_completed_output() {
-        const TIMEOUT: Duration = Duration::from_secs(10);
-        Ruby::init(|ruby| {
-            let (started, wait_for_start) = mpsc::channel();
-            let (queued, wait_for_interrupt) = mpsc::channel();
-            let interrupter = ruby.thread_create_from_fn(move |ruby| {
-                gvl::nogvl(|| wait_for_start.recv_timeout(TIMEOUT)).expect("decoder started");
-                let raised = ruby
-                    .thread_main()
-                    .funcall::<_, _, Value>("raise", ("stop decoding",));
-                let _ = queued.send(());
-                raised
-            });
-
-            let owner = Arc::new(());
-            let captured = owner.clone();
-            let result = decode_without_gvl(ruby, move || {
-                let _ = started.send(());
-                let _ = wait_for_interrupt.recv_timeout(TIMEOUT);
-                captured.clone()
-            });
-            let _: Value = interrupter.funcall("value", ())?;
-            assert_eq!(result.unwrap_err().to_string(), "stop decoding");
-            assert_eq!(Arc::strong_count(&owner), 1);
-            Ok(())
-        })
-        .unwrap();
-    }
 }

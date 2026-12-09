@@ -6,11 +6,11 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use magnus::{
     Error, Module, Object, RModule, RString, Ruby, TryConvert, Value, function, method,
-    typed_data::Obj,
+    typed_data::Obj, value::ReprValue,
 };
 
 /// Represents the body of an HTTP request.
-/// Supports text, bytes, and streaming bodies (Proc/Enumerator).
+/// Accepts string-like values as bytes and a body sender as a stream.
 pub enum Body {
     /// Static bytes body
     Bytes(Bytes),
@@ -24,8 +24,13 @@ impl TryConvert for Body {
         if let Some(s) = RString::from_value(val) {
             return Ok(Body::Bytes(s.to_bytes()));
         }
-        if let Ok(obj) = Obj::<stream::BodySender>::try_convert(val) {
-            let stream = obj.take_receiver(&ruby)?;
+        if let Ok(sender) = Obj::<stream::BodySender>::try_convert(val) {
+            // A successful string conversion leaves the one-shot receiver available.
+            let converted: Option<Value> = val.check_funcall("to_str", ()).transpose()?;
+            if let Some(string) = converted.and_then(RString::from_value) {
+                return Ok(Body::Bytes(string.to_bytes()));
+            }
+            let stream = sender.take_receiver(&ruby)?;
             return Ok(Body::Stream(stream));
         }
 
