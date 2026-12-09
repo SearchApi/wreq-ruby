@@ -160,13 +160,13 @@ unless defined?(Wreq)
       #
       # @param ca_file [String, #to_path, nil] Path to a PEM file containing
       #   all the CA certificates this client should trust.
-      # @param ca_pem [String, nil] PEM content containing all the CA
+      # @param ca_pem [String, Symbol, nil] PEM content containing all the CA
       #   certificates this client should trust.
       # @param additional_ca_file [String, #to_path, nil] Path to a PEM file
       #   containing CAs to trust alongside the roots in BoringSSL's default
       #   certificate locations. BoringSSL uses `SSL_CERT_FILE` and
       #   `SSL_CERT_DIR` when set and its build-time paths otherwise.
-      # @param additional_ca_pem [String, nil] PEM content containing CAs to
+      # @param additional_ca_pem [String, Symbol, nil] PEM content containing CAs to
       #   trust alongside the same roots as `additional_ca_file`.
       #
       # @param no_proxy [Boolean, nil] Disable use of any configured proxy
@@ -176,8 +176,8 @@ unless defined?(Wreq)
       # @param proxy [String, nil] Proxy server URI to use for all requests.
       #   Supports HTTP, HTTPS, and SOCKS5 proxies. Format: "protocol://host:port"
       #   Example: "http://proxy.example.com:8080"
-      # @param local_address [String, nil] Bind the client's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable.
-      # @param interface [String, nil] Bind sockets to a network interface on
+      # @param local_address [String, Symbol, nil] Bind the client's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable.
+      # @param interface [String, Symbol, nil] Bind sockets to a network interface on
       #   platforms supported by the native client. Unsupported platforms raise
       #   ArgumentError.
       #
@@ -302,8 +302,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -315,8 +315,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
@@ -338,8 +338,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -351,8 +351,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
@@ -372,8 +372,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -385,8 +385,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
@@ -406,8 +406,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -419,8 +419,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
@@ -440,8 +440,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -453,8 +453,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
@@ -474,8 +474,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -487,8 +487,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
@@ -508,8 +508,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -521,8 +521,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
@@ -542,8 +542,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -555,8 +555,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
@@ -576,8 +576,8 @@ unless defined?(Wreq)
       # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
       # @param default_headers [Boolean, nil] Whether to apply native default headers
       # @param query [Hash, nil] URL query parameters
-      # @param auth [String, nil] Authorization header value
-      # @param bearer_auth [String, nil] Bearer token for Authorization header
+      # @param auth [String, Symbol, nil] Authorization header value
+      # @param bearer_auth [String, Symbol, nil] Bearer token for Authorization header
       # @param basic_auth [Array<String>, nil] Username and password for basic auth
       # @param cookies [Hash{String=>String}, String, nil] Cookies to send
       # @param allow_redirects [Boolean, nil] Whether to follow redirects
@@ -589,8 +589,8 @@ unless defined?(Wreq)
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
       # @param proxy [String, nil] Proxy server URI
-      # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
-      # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
+      # @param local_address [String, Symbol, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
+      # @param interface [String, Symbol, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
       # @param version [Wreq::Version, nil] HTTP version to use
       # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
