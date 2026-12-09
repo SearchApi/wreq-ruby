@@ -64,9 +64,14 @@ unless defined?(Wreq)
 
     # Send an HTTP request.
     #
+    # If a raw body's `to_str` raises a `StandardError`, wreq tries to raise the
+    # same class with `:body` added to the message. If the exception constructor
+    # raises when given that single message, the caller receives the constructor's
+    # exception. Exceptions outside `StandardError`, such as `Interrupt`, propagate unchanged.
+    #
     # @param method [Wreq::Method] HTTP method to use
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -89,7 +94,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
@@ -100,7 +105,7 @@ unless defined?(Wreq)
     # Send an HTTP GET request.
     #
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -123,7 +128,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body. See {Wreq.request} for conversion errors.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
@@ -134,7 +139,7 @@ unless defined?(Wreq)
     # Send an HTTP HEAD request.
     #
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -157,7 +162,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body. See {Wreq.request} for conversion errors.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
@@ -168,7 +173,7 @@ unless defined?(Wreq)
     # Send an HTTP POST request.
     #
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -191,7 +196,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body. See {Wreq.request} for conversion errors.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
@@ -202,7 +207,7 @@ unless defined?(Wreq)
     # Send an HTTP PUT request.
     #
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -225,7 +230,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body. See {Wreq.request} for conversion errors.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
@@ -236,7 +241,7 @@ unless defined?(Wreq)
     # Send an HTTP DELETE request.
     #
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -259,7 +264,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body. See {Wreq.request} for conversion errors.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
@@ -270,7 +275,7 @@ unless defined?(Wreq)
     # Send an HTTP OPTIONS request.
     #
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -293,7 +298,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body. See {Wreq.request} for conversion errors.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
@@ -304,7 +309,7 @@ unless defined?(Wreq)
     # Send an HTTP TRACE request.
     #
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -327,7 +332,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body. See {Wreq.request} for conversion errors.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
@@ -338,7 +343,7 @@ unless defined?(Wreq)
     # Send an HTTP PATCH request.
     #
     # @param url [String] Target URL
-    # @param headers [Wreq::Headers, Hash{String=>String}, nil] Custom headers for this request
+    # @param headers [Wreq::Headers, Hash, #to_a, nil] Request headers. See {Wreq::Headers} for value conversion.
     # @param orig_headers [Array<String>, nil] Original header names used to preserve raw header order and HTTP/1 case-sensitive header handling
     # @param default_headers [Boolean, nil] Whether to apply native default headers
     # @param query [Hash, nil] URL query parameters
@@ -361,7 +366,7 @@ unless defined?(Wreq)
     # @param version [Wreq::Version, nil] HTTP version to use
     # @param form [Hash{String=>String}, nil] Form data (application/x-www-form-urlencoded)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
-    # @param body [String, Wreq::BodySender, nil] Raw or streaming request body
+    # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body. See {Wreq.request} for conversion errors.
     # @return [Wreq::Response] HTTP response
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
