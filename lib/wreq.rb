@@ -21,6 +21,9 @@ require_relative "wreq_ruby/cookie"
 unless defined?(Wreq)
   # An HTTP client backed by a lazily initialized, process-wide Tokio runtime.
   #
+  # Pass request options as keywords, e.g. `Wreq.get(url, **options)`.
+  # Passing a positional Hash after the URL raises ArgumentError.
+  #
   # Loading wreq-ruby before `fork` is supported. The parent must not send a
   # request or perform another operation that starts the runtime before workers
   # are forked. Create clients and begin HTTP work inside each worker so it gets

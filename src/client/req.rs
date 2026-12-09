@@ -3,7 +3,7 @@ use std::{net::IpAddr, time::Duration};
 use derive_deftly::Deftly;
 use educe::Educe;
 use http::header;
-use magnus::{RHash, Ruby, TryConvert, Value, scan_args::scan_args, typed_data::Obj};
+use magnus::{RHash, RString, Ruby, TryConvert, Value, scan_args::scan_args, typed_data::Obj};
 use wreq::{Client, Proxy};
 
 use super::body::{Body, form::Form, json::Json};
@@ -37,13 +37,14 @@ impl Request {
     ///
     /// Returns `ArgumentError` for invalid arity or `TypeError` for invalid argument types.
     pub(super) fn from_url_args(method: Method, args: &[Value]) -> Result<Self, magnus::Error> {
-        if let [url, tail @ ..] = args
-            && let Some(options) = split_optional_hash(tail)
+        // Only Ruby's argument scanner can distinguish a positional Hash from keywords.
+        if let [url] = args
+            && let Some(url) = RString::from_value(*url)
         {
             return Ok(Self {
                 method,
-                url: String::try_convert(*url)?,
-                options,
+                url: url.to_string()?,
+                options: None,
             });
         }
         let scanned = scan_args::<(String,), (), (), (), RHash, ()>(args)?;
@@ -60,13 +61,13 @@ impl Request {
     ///
     /// Returns `ArgumentError` for invalid arity or `TypeError` for invalid argument types.
     pub(super) fn from_method_args(args: &[Value]) -> Result<Self, magnus::Error> {
-        if let [method, url, tail @ ..] = args
-            && let Some(options) = split_optional_hash(tail)
+        if let [method, url] = args
+            && let Some(url) = RString::from_value(*url)
         {
             return Ok(Self {
                 method: *Obj::<Method>::try_convert(*method)?,
-                url: String::try_convert(*url)?,
-                options,
+                url: url.to_string()?,
+                options: None,
             });
         }
         let scanned = scan_args::<(Obj<Method>, String), (), (), (), RHash, ()>(args)?;
@@ -321,18 +322,6 @@ impl Builder {
         }
 
         builder
-    }
-}
-
-/// Extract an optional trailing options Hash on the common 0- or 1-kwarg path.
-///
-/// Returns `None` when the tail needs full `scan_args` error reporting.
-#[inline]
-fn split_optional_hash(tail: &[Value]) -> Option<Option<RHash>> {
-    match tail {
-        [] => Some(None),
-        [opts] => RHash::from_value(*opts).map(non_empty_hash),
-        _ => None,
     }
 }
 

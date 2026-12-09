@@ -45,6 +45,18 @@ class OptionValidationTest < Minitest::Test
     assert_includes module_error.message, ":history"
   end
 
+  def test_request_options_must_be_keywords
+    client = Wreq::Client.new
+    assert_raises(ArgumentError) { client.get(INVALID_URL, {}) }
+    assert_raises(ArgumentError) { Wreq.request(Wreq::Method::GET, INVALID_URL, {timeout: 1}) }
+  end
+
+  def test_keywords_do_not_count_as_a_required_url
+    assert_raises(ArgumentError) { Wreq.get(timeout: 1) }
+    assert_raises(ArgumentError) { Wreq::Client.new.request(Wreq::Method::GET, timeout: 1) }
+    assert_raises(TypeError) { Wreq.get({}) }
+  end
+
   def test_hash_expansion_uses_the_same_validation
     valid = {timeout: 1, allow_redirects: true, max_redirects: 2}
     invalid = {timout: 1}
