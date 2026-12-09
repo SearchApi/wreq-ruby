@@ -15,7 +15,7 @@ use crate::{
     error::wreq_error,
     header::{Headers, OrigHeaders},
     http::{Method, Version},
-    options::{Validator, derive_deftly_template_RubyOptions},
+    options::{derive_deftly_template_RubyOptions, reject_conflicts, require_enabled},
     rt::RuntimeHandle,
 };
 
@@ -199,29 +199,24 @@ impl Builder {
             ruby,
             hash,
             |raw| {
-                Validator::new(ruby)
-                    .reject_conflicts([
-                        (stringify!(body), raw.is_non_nil_body()),
-                        (stringify!(form), raw.is_non_nil_form()),
-                        (stringify!(json), raw.is_present_json()),
-                    ])
-                    .reject_conflicts([
-                        (stringify!(auth), raw.is_non_nil_auth()),
-                        (stringify!(bearer_auth), raw.is_non_nil_bearer_auth()),
-                        (stringify!(basic_auth), raw.is_non_nil_basic_auth()),
-                    ])
-                    .finish()
+                reject_conflicts(
+                    ruby,
+                    [
+                        raw.body().supplied(),
+                        raw.form().supplied(),
+                        raw.json().supplied(),
+                    ],
+                )?;
+                reject_conflicts(
+                    ruby,
+                    [
+                        raw.auth().supplied(),
+                        raw.bearer_auth().supplied(),
+                        raw.basic_auth().supplied(),
+                    ],
+                )
             },
-            |opts| {
-                Validator::new(ruby)
-                    .require_when_present(
-                        stringify!(max_redirects),
-                        opts.max_redirects.is_some(),
-                        opts.allow_redirects == Some(true),
-                        ":allow_redirects to be true",
-                    )
-                    .finish()
-            },
+            |opts| require_enabled!(ruby, opts, max_redirects => allow_redirects),
         )
     }
 

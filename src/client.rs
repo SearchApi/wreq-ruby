@@ -21,7 +21,10 @@ use crate::{
     gvl,
     header::{Headers, OrigHeaders, UserAgent},
     http::Method,
-    options::{Validator, derive_deftly_template_RubyOptions, parse_optional_hash_args},
+    options::{
+        derive_deftly_template_RubyOptions, parse_optional_hash_args, reject_conflicts,
+        require_enabled,
+    },
     rt::RuntimeHandle,
 };
 
@@ -149,39 +152,22 @@ impl Builder {
             ruby,
             hash,
             |raw| {
-                Validator::new(ruby)
-                    .reject_conflicts([
-                        (stringify!(http1_only), raw.is_true_http1_only()),
-                        (stringify!(http2_only), raw.is_true_http2_only()),
-                    ])
-                    .reject_conflicts([
-                        (stringify!(proxy), raw.is_non_nil_proxy()),
-                        (stringify!(no_proxy), raw.is_true_no_proxy()),
-                    ])
-                    .reject_conflicts([
-                        (stringify!(ca_file), raw.is_non_nil_ca_file()),
-                        (stringify!(ca_pem), raw.is_non_nil_ca_pem()),
-                        (
-                            stringify!(additional_ca_file),
-                            raw.is_non_nil_additional_ca_file(),
-                        ),
-                        (
-                            stringify!(additional_ca_pem),
-                            raw.is_non_nil_additional_ca_pem(),
-                        ),
-                    ])
-                    .finish()
+                reject_conflicts(
+                    ruby,
+                    [raw.http1_only().enabled(), raw.http2_only().enabled()],
+                )?;
+                reject_conflicts(ruby, [raw.proxy().supplied(), raw.no_proxy().enabled()])?;
+                reject_conflicts(
+                    ruby,
+                    [
+                        raw.ca_file().supplied(),
+                        raw.ca_pem().supplied(),
+                        raw.additional_ca_file().supplied(),
+                        raw.additional_ca_pem().supplied(),
+                    ],
+                )
             },
-            |builder| {
-                Validator::new(ruby)
-                    .require_when_present(
-                        stringify!(max_redirects),
-                        builder.max_redirects.is_some(),
-                        builder.allow_redirects == Some(true),
-                        ":allow_redirects to be true",
-                    )
-                    .finish()
-            },
+            |opts| require_enabled!(ruby, opts, max_redirects => allow_redirects),
         )
     }
 }

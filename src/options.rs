@@ -1,25 +1,18 @@
-//! Declarative Ruby keyword-option parsing, validation, and type conversion.
+//! Ruby option parsing for Client, requests, cookies and emulation.
 //!
-//! Option structs derive [`derive_deftly_template_RubyOptions`] to generate a
-//! single-pass `RHash` parser directly from their field definitions:
-//!
-//! 1. Scan only the keys present in the Ruby Hash (`O(k)`), rejecting non-Symbol/String
-//!    keys, duplicates, and unknown keys before reading any values.
-//! 2. Enforce platform support annotations and pre-conversion conflict rules.
-//! 3. Convert present fields through [`FromRubyOption`] (or `serde_magnus` when
-//!    marked `#[deftly(option(serde))]`), contextualizing errors with the option name.
-//! 4. Run post-conversion dependency checks before converting deferred consuming
-//!    options marked `#[deftly(option(defer))]` (such as `body: Wreq::BodySender`).
+//! Declare an `Option<T>` field once. The derive uses its Rust name for both
+//! String and Symbol keys, diagnostics and conflict checks. Ordinary fields
+//! use [`FromRubyOption`]. See the template below for exceptional fields.
+//! Key validation precedes conversion, and consuming values are converted last.
 
-use std::{net::IpAddr, path::PathBuf};
+use std::{borrow::Cow, net::IpAddr, path::PathBuf};
 
-use ::serde::de::DeserializeOwned;
 use magnus::{
     Error, Integer, RHash, RString, Ruby, Symbol, TryConvert, TypedData, Value,
     typed_data::Obj,
-    value::{Qfalse, Qtrue, ReprValue},
+    value::{Qfalse, Qtrue},
 };
-use serde_magnus::options::deserialize_option;
+pub(crate) use serde_magnus::options::deserialize_option;
 use wreq::Proxy;
 
 use crate::{
@@ -31,7 +24,7 @@ use crate::{
     http::Version,
 };
 
-/// Convert a non-nil Ruby option value into a typed Rust value.
+/// Convert a Ruby option value into a typed Rust value.
 ///
 /// Implementations return the raw Ruby conversion error; callers wrap ordinary
 /// failures with [`option_value_error`] to attach the option name while
@@ -46,69 +39,37 @@ pub(crate) trait FromRubyOption: Sized {
     fn from_ruby_option(ruby: &Ruby, value: Value) -> Result<Self, Error>;
 }
 
-/// Assign a converted Ruby value into an `Option<T>` field slot.
-pub(crate) trait OptionSlot {
-    /// Assign `value` unless it is Ruby `nil`.
-    ///
-    /// # Errors
-    ///
-    /// Returns any conversion error wrapped with `:name`.
-    fn assign_option(&mut self, ruby: &Ruby, name: &str, value: Value) -> Result<(), Error>;
-
-    /// Assign `value` including Ruby `nil` (for options where `nil` is meaningful,
-    /// such as `json: nil` -> JSON `null`).
-    ///
-    /// # Errors
-    ///
-    /// Returns any conversion error wrapped with `:name`.
-    fn assign_option_present(&mut self, ruby: &Ruby, name: &str, value: Value)
-    -> Result<(), Error>;
+/// A field name and its effective value. The generated accessor applies the
+/// field's nil policy once for both conflict checks and conversion.
+pub(crate) struct RawOption {
+    pub(crate) name: &'static str,
+    pub(crate) value: Option<Value>,
 }
 
-impl<T: FromRubyOption> OptionSlot for Option<T> {
-    #[inline]
-    fn assign_option(&mut self, ruby: &Ruby, name: &str, value: Value) -> Result<(), Error> {
-        if value.is_nil() {
-            return Ok(());
-        }
-        let converted =
-            T::from_ruby_option(ruby, value).map_err(|err| option_value_error(name, err))?;
-        *self = Some(converted);
-        Ok(())
+impl RawOption {
+    /// Return the field name if it participates in a presence-based conflict.
+    pub(crate) fn supplied(self) -> Option<&'static str> {
+        self.value.map(|_| self.name)
     }
 
-    #[inline]
-    fn assign_option_present(
-        &mut self,
-        ruby: &Ruby,
-        name: &str,
-        value: Value,
-    ) -> Result<(), Error> {
-        let converted =
-            T::from_ruby_option(ruby, value).map_err(|err| option_value_error(name, err))?;
-        *self = Some(converted);
-        Ok(())
+    /// Boolean switches conflict only when explicitly enabled.
+    pub(crate) fn enabled(self) -> Option<&'static str> {
+        self.value.and_then(Qtrue::from_value).map(|_| self.name)
     }
 }
 
-/// Assign a Serde-deserialized Ruby value into an `Option<T>` field slot.
+/// Convert only supplied fields, preserving the exception class and option name.
 ///
 /// # Errors
 ///
-/// Returns `ArgumentError` for malformed values or numeric overflow and
-/// `TypeError` for type mismatches. Errors include the failing option path.
+/// Propagates the field's contextualized Ruby conversion error.
 #[inline]
-pub(crate) fn assign_serde_option<T: DeserializeOwned>(
-    slot: &mut Option<T>,
+pub(crate) fn convert<T: FromRubyOption>(
     ruby: &Ruby,
     name: &str,
     value: Value,
-) -> Result<(), Error> {
-    if value.is_nil() {
-        return Ok(());
-    }
-    *slot = Some(deserialize_option(ruby, name, value)?);
-    Ok(())
+) -> Result<T, Error> {
+    T::from_ruby_option(ruby, value).map_err(|err| option_value_error(name, err))
 }
 
 // ===== FromRubyOption implementations =====
@@ -157,17 +118,14 @@ impl_from_ruby_uint!(
 impl FromRubyOption for String {
     #[inline]
     fn from_ruby_option(ruby: &Ruby, value: Value) -> Result<Self, Error> {
-        let Some(rstr) = RString::from_value(value) else {
-            return Err(type_error(ruby, "expected a String"));
-        };
-        rstr.to_string()
+        option_text(ruby, value, "expected a String or Symbol").map(Cow::into_owned)
     }
 }
 
 impl FromRubyOption for IpAddr {
     #[inline]
     fn from_ruby_option(ruby: &Ruby, value: Value) -> Result<Self, Error> {
-        let text = String::from_ruby_option(ruby, value)?;
+        let text = option_text(ruby, value, "expected a String or Symbol")?;
         text.parse::<IpAddr>()
             .map_err(|err| argument_error(ruby, err.to_string()))
     }
@@ -243,27 +201,21 @@ pub(crate) fn parse_optional_hash_args(
         .transpose()
 }
 
-/// Inspect a Ruby option Hash key as `&str`, rejecting non-Symbol/String keys.
-///
-/// # Errors
-///
-/// Returns `TypeError` when `key` is neither a Ruby Symbol nor String, or any
-/// error returned by `f`.
+/// Keys and string-valued options accept the same two Ruby types, without
+/// invoking user-defined coercions. Symbol names can usually stay borrowed.
 #[inline]
-pub(crate) fn with_option_key(
+pub(crate) fn option_text(
     ruby: &Ruby,
-    key: Value,
-    f: impl FnOnce(&str) -> Result<(), Error>,
-) -> Result<(), Error> {
-    if let Some(sym) = Symbol::from_value(key) {
-        let name = sym.name()?;
-        return f(&name);
+    value: Value,
+    expected: &'static str,
+) -> Result<Cow<'static, str>, Error> {
+    if let Some(symbol) = Symbol::from_value(value) {
+        return symbol.name();
     }
-    if let Some(rstr) = RString::from_value(key) {
-        let name = rstr.to_string()?;
-        return f(&name);
+    if let Some(string) = RString::from_value(value) {
+        return string.to_string().map(Cow::Owned);
     }
-    Err(type_error(ruby, "option keys must be Symbols or Strings"))
+    Err(type_error(ruby, expected))
 }
 
 /// Collect unknown option names in insertion order without allocating on valid hashes.
@@ -305,85 +257,49 @@ impl UnknownKeys {
     }
 }
 
-/// A fluent collection of validation rules for one option hash.
+/// # Errors
 ///
-/// Rules run in declaration order and later rules become no-ops after the
-/// first failure, preserving a deterministic error priority without building
-/// errors for successful rules.
-#[must_use = "call Validator::finish to observe validation errors"]
-pub(crate) struct Validator<'ruby> {
-    ruby: &'ruby Ruby,
-    error: Option<Error>,
-}
-
-impl<'ruby> Validator<'ruby> {
-    /// Create an empty validation chain.
-    #[inline]
-    pub(crate) fn new(ruby: &'ruby Ruby) -> Self {
-        Self { ruby, error: None }
+/// Report conflicting fields in declaration order, without exposing their values.
+pub(crate) fn reject_conflicts<const N: usize>(
+    ruby: &Ruby,
+    options: [Option<&str>; N],
+) -> Result<(), Error> {
+    if options.iter().filter(|name| name.is_some()).count() < 2 {
+        return Ok(());
     }
 
-    /// Run one rule unless an earlier rule has already failed.
-    #[inline]
-    fn check(mut self, validate: impl FnOnce(&Ruby) -> Result<(), Error>) -> Self {
-        if self.error.is_none() {
-            self.error = validate(self.ruby).err();
+    let mut message = String::from("mutually exclusive options: ");
+    for (i, name) in options.into_iter().flatten().enumerate() {
+        if i > 0 {
+            message.push_str(", ");
         }
-        self
+        message.push(':');
+        message.push_str(name);
     }
-
-    /// Reject a group when more than one option has an effective value.
-    pub(crate) fn reject_conflicts<const N: usize>(self, options: [(&str, bool); N]) -> Self {
-        self.check(|ruby| {
-            if options.iter().filter(|(_, present)| *present).count() < 2 {
-                return Ok(());
-            }
-
-            let mut message = String::from("mutually exclusive options: ");
-            let mut separator = "";
-            for (name, present) in options {
-                if present {
-                    message.push_str(separator);
-                    message.push(':');
-                    message.push_str(name);
-                    separator = ", ";
-                }
-            }
-
-            Err(argument_error(ruby, message))
-        })
-    }
-
-    /// Require a companion setting when an option is present.
-    pub(crate) fn require_when_present(
-        self,
-        option: &str,
-        present: bool,
-        effective: bool,
-        requirement: &str,
-    ) -> Self {
-        self.check(|ruby| {
-            if !present || effective {
-                Ok(())
-            } else {
-                Err(argument_error(
-                    ruby,
-                    format!("option :{option} requires {requirement}"),
-                ))
-            }
-        })
-    }
-
-    /// Complete validation and return the first failed rule error, if any.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error produced by the first failed rule.
-    #[inline]
-    pub(crate) fn finish(self) -> Result<(), Error> {
-        self.error.map_or(Ok(()), Err)
-    }
+    Err(argument_error(ruby, message))
 }
+
+/// Reference both fields directly so a rename also updates the diagnostic.
+macro_rules! require_enabled {
+    ($ruby:expr, $opts:ident, $field:ident => $flag:ident) => {
+        if $opts.$field.is_some() && $opts.$flag != Some(true) {
+            Err($crate::error::argument_error(
+                $ruby,
+                concat!(
+                    "option :",
+                    stringify!($field),
+                    " requires :",
+                    stringify!($flag),
+                    " to be true"
+                ),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+}
+
+pub(crate) use require_enabled;
 
 /// Build `ArgumentError` for a duplicate option key.
 #[cold]
@@ -403,56 +319,51 @@ pub(crate) fn unsupported_option_error(ruby: &Ruby, name: &str) -> Error {
 // ===== derive-deftly template =====
 
 derive_deftly::define_derive_deftly! {
-    /// Derive a single-pass Ruby Hash option parser for a struct whose fields are
-    /// `Option<T>`.
-    ///
-    /// Supported field attributes under `#[deftly(option(...))]`:
-    /// - `present`: pass `nil` through to conversion (e.g. `json: nil`).
-    /// - `serde`: deserialize via `serde_magnus::deserialize` (e.g. `query`, `form`).
-    /// - `supported = "CONST_PATH"`: reject non-nil values when `CONST_PATH` is false.
-    /// - `defer`: convert after `validate_parsed` (e.g. consuming `body: BodySender`).
-    /// - `skip`: exclude an internal field from Ruby keyword parsing.
+    /// Derive a single-pass parser for structs of `Option<T>` fields.
+    /// `present` retains explicit nil (JSON null), `serde` preserves nested error
+    /// paths, `supported` checks platform support and `defer` delays consumption
+    /// until validation succeeds.
     RubyOptions for struct:
 
     #[derive(Default)]
     struct $< $tname Raw > {
-        $(
-            ${when not(fmeta(option(skip)))}
-            $fname: Option<magnus::Value>,
-        )
+        $( $fname: Option<magnus::Value>, )
     }
 
-    #[allow(dead_code)]
     impl $< $tname Raw > {
         $(
-            ${when not(fmeta(option(skip)))}
             #[inline]
-            fn $< is_present_ $fname >(&self) -> bool {
-                self.$fname.is_some()
-            }
-
-            #[inline]
-            fn $< is_non_nil_ $fname >(&self) -> bool {
-                use magnus::value::ReprValue;
-                self.$fname.is_some_and(|value| !value.is_nil())
-            }
-
-            #[inline]
-            fn $< is_true_ $fname >(&self) -> bool {
-                self.$fname
-                    .is_some_and(|value| magnus::value::Qtrue::from_value(value).is_some())
+            fn $fname(&self) -> $crate::options::RawOption {
+                $crate::options::RawOption {
+                    name: stringify!($fname),
+                    value: ${if fmeta(option(present)) {
+                        self.$fname
+                    } else {
+                        self.$fname.filter(|v| !magnus::value::ReprValue::is_nil(*v))
+                    }},
+                }
             }
         )
     }
 
-    #[allow(dead_code)]
+    ${define CONVERT {
+        let field = raw.$fname();
+        if let Some(value) = field.value {
+            parsed.$fname = Some(${if fmeta(option(serde)) {
+                $crate::options::deserialize_option(ruby, field.name, value)?
+            } else {
+                $crate::options::convert(ruby, field.name, value)?
+            }});
+        }
+    }}
+
     impl $ttype {
-        /// Parse and validate a Ruby options Hash without extra rule hooks.
+        /// Parse a hash that does not need additional validation rules.
         ///
         /// # Errors
         ///
-        /// Returns `ArgumentError` for unknown, duplicate, or unsupported keys,
-        /// `TypeError` for non-Symbol/String keys, or contextualized conversion errors.
+        /// Returns option key, platform or value errors from `parse_ruby_hash`.
+        #[allow(dead_code)]
         pub(crate) fn from_ruby_hash(
             ruby: &magnus::Ruby,
             hash: magnus::RHash,
@@ -460,12 +371,10 @@ derive_deftly::define_derive_deftly! {
             Self::parse_ruby_hash(ruby, hash, |_| Ok(()), |_| Ok(()))
         }
 
-        /// Parse and validate a Ruby options Hash with pre- and post-conversion rule hooks.
-        ///
         /// # Errors
         ///
-        /// Returns `ArgumentError` for unknown, duplicate, unsupported, conflicting,
-        /// or ineffective options, or contextualized conversion errors.
+        /// Check keys and conflicts before conversion, and dependencies before
+        /// taking ownership of deferred inputs such as a body sender.
         fn parse_ruby_hash(
             ruby: &magnus::Ruby,
             hash: magnus::RHash,
@@ -473,112 +382,44 @@ derive_deftly::define_derive_deftly! {
             validate_parsed: impl FnOnce(&Self) -> Result<(), magnus::Error>,
         ) -> Result<Self, magnus::Error> {
             use magnus::r_hash::ForEach;
-            use $crate::options::OptionSlot as _;
 
             if hash.is_empty() {
                 return Ok(Self::default());
             }
 
-            // Stage 1: single O(k) scan validating key types, duplicates, and unknown keys.
             let mut raw = $< $tname Raw >::default();
             let mut unknown = $crate::options::UnknownKeys::default();
-
             hash.foreach(|key: magnus::Value, value: magnus::Value| {
-                $crate::options::with_option_key(ruby, key, |name| {
-                    match name {
-                        $(
-                            ${when not(fmeta(option(skip)))}
-                            stringify!($fname) => {
-                                if raw.$fname.replace(value).is_some() {
-                                    return Err($crate::options::duplicate_option_error(
-                                        ruby,
-                                        stringify!($fname),
-                                    ));
-                                }
-                            }
-                        )
-                        other => unknown.push_unique(other),
+                let name = $crate::options::option_text(ruby, key, "option keys must be Symbols or Strings")?;
+                let slot = match name.as_ref() {
+                    $( stringify!($fname) => &mut raw.$fname, )
+                    other => {
+                        unknown.push_unique(other);
+                        return Ok(ForEach::Continue);
                     }
-                    Ok(())
-                })?;
+                };
+                // Keep nil until duplicate detection has seen every spelling.
+                if slot.replace(value).is_some() {
+                    return Err($crate::options::duplicate_option_error(ruby, &name));
+                }
                 Ok(ForEach::Continue)
             })?;
-
             unknown.finish(ruby)?;
 
-            // Stage 2: platform-support guards and caller-supplied conflict rules.
             $(
-                ${when all(not(fmeta(option(skip))), fmeta(option(supported)))}
-                if !(${fmeta(option(supported)) as path})
-                    && raw.$fname.is_some_and(|value| !magnus::value::ReprValue::is_nil(value))
-                {
-                    return Err($crate::options::unsupported_option_error(
-                        ruby,
-                        stringify!($fname),
-                    ));
+                ${when fmeta(option(supported))}
+                if let (false, Some(name)) = (
+                    ${fmeta(option(supported)) as path}, raw.$fname().supplied()
+                ) {
+                    return Err($crate::options::unsupported_option_error(ruby, name));
                 }
             )
-
             validate_raw(&raw)?;
 
-            // Stage 3: convert non-deferred present fields.
             let mut parsed = Self::default();
-            $(
-                ${when all(not(fmeta(option(skip))), not(fmeta(option(defer))))}
-                if let Some(value) = raw.$fname {
-                    ${if fmeta(option(serde)) {
-                        $crate::options::assign_serde_option(
-                            &mut parsed.$fname,
-                            ruby,
-                            stringify!($fname),
-                            value,
-                        )?;
-                    } else if fmeta(option(present)) {
-                        parsed.$fname.assign_option_present(
-                            ruby,
-                            stringify!($fname),
-                            value,
-                        )?;
-                    } else {
-                        parsed.$fname.assign_option(
-                            ruby,
-                            stringify!($fname),
-                            value,
-                        )?;
-                    }}
-                }
-            )
-
-            // Stage 4: post-conversion dependency rules (e.g. `:max_redirects`).
+            ${for fields { ${when not(fmeta(option(defer)))} $CONVERT }}
             validate_parsed(&parsed)?;
-
-            // Stage 5: convert deferred consuming options (e.g. `:body` `BodySender`).
-            $(
-                ${when all(not(fmeta(option(skip))), fmeta(option(defer)))}
-                if let Some(value) = raw.$fname {
-                    ${if fmeta(option(serde)) {
-                        $crate::options::assign_serde_option(
-                            &mut parsed.$fname,
-                            ruby,
-                            stringify!($fname),
-                            value,
-                        )?;
-                    } else if fmeta(option(present)) {
-                        parsed.$fname.assign_option_present(
-                            ruby,
-                            stringify!($fname),
-                            value,
-                        )?;
-                    } else {
-                        parsed.$fname.assign_option(
-                            ruby,
-                            stringify!($fname),
-                            value,
-                        )?;
-                    }}
-                }
-            )
-
+            ${for fields { ${when fmeta(option(defer))} $CONVERT }}
             Ok(parsed)
         }
     }
