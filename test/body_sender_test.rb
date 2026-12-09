@@ -90,6 +90,34 @@ class BodySenderTest < Minitest::Test
     end
   end
 
+  def test_to_str_takes_precedence_without_consuming_the_receiver
+    sender = Wreq::BodySender.new(1)
+    sender.push("queued body")
+    sender.close
+    sender.define_singleton_method(:to_str) { "string body" }
+
+    with_request_body_server do |url, request_thread|
+      Wreq.post(url, body: sender)
+      assert_equal "string body", request_thread.value
+    end
+
+    sender.singleton_class.remove_method(:to_str)
+    with_request_body_server do |url, request_thread|
+      Wreq.post(url, body: sender)
+      assert_equal "queued body", request_thread.value
+    end
+  end
+
+  def test_interrupt_from_sender_to_str_propagates_before_sending
+    sender = Wreq::BodySender.new
+    sender.close
+    interrupt = Interrupt.new("stop converting body")
+    sender.define_singleton_method(:to_str) { raise interrupt }
+
+    raised = assert_raises(Interrupt) { Wreq.post("invalid URL", body: sender) }
+    assert_same interrupt, raised
+  end
+
   def test_positional_hash_does_not_send_request_or_consume_sender
     sender = Wreq::BodySender.new(1)
     sender.push("queued")

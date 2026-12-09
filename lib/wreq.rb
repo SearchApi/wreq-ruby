@@ -68,6 +68,9 @@ unless defined?(Wreq)
 
     # Send an HTTP request.
     #
+    # If a {Wreq::BodySender}'s `to_str` returns a String, the request sends
+    # those bytes and leaves the sender's queued chunks available for streaming.
+    #
     # If a raw body's `to_str` raises a `StandardError`, wreq tries to raise the
     # same class with `:body` added to the message. If the exception constructor
     # raises when given that single message, the caller receives the constructor's
