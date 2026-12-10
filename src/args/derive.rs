@@ -90,6 +90,10 @@
 //!   as `max_redirects`. Both fields must be converted in the ordinary phase.
 //! - `defer` runs conversion after option validation. Converting `headers` may
 //!   invoke Ruby's `to_a`, so a redirect error must be reported first.
+//!   Use `defer(first)` or `defer(last)` when a field must precede or follow
+//!   the other deferred fields. Client CA paths go first so an invalid path
+//!   fails before header coercion. The request proxy goes last so invalid JSON
+//!   fails before the proxy's `to_str`.
 //! - `consume` runs an ownership-taking conversion last. Converting a
 //!   `BodySender` takes its receiver once. Ruby can still push data or close
 //!   the sender. Use only one of `defer` and `consume` on a field.
@@ -109,8 +113,9 @@
 //!    caller sees the error for the one they supplied first.
 //!    Client checks HTTP, proxy and CA conflicts here so a bad scalar value
 //!    such as `timeout: "slow"` is reported first.
-//! 3. Convert `defer` fields, then `consume` fields. Each phase follows declaration
-//!    order. Construct the typed struct after validation so the checks themselves
+//! 3. Convert `defer(first)`, `defer`, `defer(last)`, then `consume` fields.
+//!    Fields in the same group follow declaration order.
+//!    Construct the typed struct after validation so the checks themselves
 //!    cannot count as reads of fields that still need a native setter.
 //!
 //! When changing these phases, exercise competing errors and sender ownership.
@@ -154,6 +159,8 @@ derive_deftly::define_derive_deftly! {
     ${define PARSED $< parsed_ $fname >}
     ${define REQUIRED_FLAG $< ${fmeta(arg(requires_enabled)) as ident} >}
     ${defcond ORDINARY not(any(fmeta(arg(defer)), fmeta(arg(consume))))}
+    ${defcond FIRST fmeta(arg(defer(first)))}
+    ${defcond LAST fmeta(arg(defer(last)))}
     ${define CONVERT {
         if let Some((name, value)) = raw.$fname().into_parts() {
             Some(${if fmeta(arg(serde)) {
@@ -226,8 +233,12 @@ derive_deftly::define_derive_deftly! {
                     ));
                 }
             )
-            ${for fields { ${when fmeta(arg(defer))} let $PARSED: $ftype = $CONVERT; }}
-            ${for fields { ${when fmeta(arg(consume))} let $PARSED: $ftype = $CONVERT; }}
+            // Each deferred or consuming field must be assigned exactly once.
+            ${for fields { ${when not(ORDINARY)} let $PARSED: $ftype; }}
+            ${for fields { ${when FIRST} $PARSED = $CONVERT; }}
+            ${for fields { ${when all(fmeta(arg(defer)), not(any(FIRST, LAST)))} $PARSED = $CONVERT; }}
+            ${for fields { ${when LAST} $PARSED = $CONVERT; }}
+            ${for fields { ${when fmeta(arg(consume))} $PARSED = $CONVERT; }}
             Ok(Self { $( $fname: $PARSED, ) })
         }
     }

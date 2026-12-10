@@ -161,6 +161,9 @@ struct Builder {
     basic_auth: Option<(String, Option<String>)>,
 
     // ========= Network options =========
+    /// The proxy to use for the request.
+    #[deftly(arg(defer(last)))]
+    proxy: Option<Proxy>,
     /// Bind to a local IP Address.
     local_address: Option<IpAddr>,
     /// Bind to an interface by `SO_BINDTODEVICE`.
@@ -187,9 +190,6 @@ struct Builder {
     /// The JSON body to use for the request.
     #[deftly(arg(present, defer))]
     json: Option<Json>,
-    /// Convert the proxy after JSON validation, which can fail before calling `to_str`.
-    #[deftly(arg(defer))]
-    proxy: Option<Proxy>,
     /// The body to use for the request.
     #[deftly(arg(consume))]
     body: Option<Body>,
