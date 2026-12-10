@@ -59,8 +59,8 @@ impl RuntimeHandle {
     /// Build a future off the GVL and block on it to completion on this runtime.
     ///
     /// Keeping synchronous setup (such as request building and serialization)
-    /// inside `make_future` avoids bloating the async state machine while still
-    /// running CPU work without holding Ruby's GVL.
+    /// inside `make_future` keeps it off the GVL and out of the async state
+    /// machine. Cancellation is checked before setup and again before polling.
     ///
     /// # Errors
     ///
@@ -79,11 +79,11 @@ impl RuntimeHandle {
     {
         let runtime = self.resolve(ruby)?;
         let result = gvl::nogvl_cancellable(ruby, |flag| {
-            let future = {
+            let future = flag.run(|| {
                 let _enter = runtime.enter();
                 make_future()
-            };
-            runtime.block_on(flag.run(future))
+            });
+            runtime.block_on(future)
         })?;
 
         result.ok_or_else(|| interrupt_error(ruby))

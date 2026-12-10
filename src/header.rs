@@ -424,7 +424,7 @@ mod helper {
     /// `current` is the collection length, `replaced` is the number of existing
     /// occurrences removed by `set`, and `added` is the incoming value count.
     /// Checked arithmetic prevents overflow; an invalid calculation or a result
-    /// above the native [`HeaderMap`](http::HeaderMap) limit returns
+    /// above the native [`HeaderMap`] limit returns
     /// `Wreq::BuilderError` without mutating the collection.
     pub(super) fn ensure_header_count(
         ruby: &Ruby,
