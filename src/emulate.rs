@@ -1,42 +1,28 @@
-use ::serde::Deserialize;
+use derive_deftly::Deftly;
+use educe::Educe;
 use magnus::{Error, Module, Object, RModule, Ruby, Value, function, method, typed_data::Obj};
 use wreq::IntoEmulation;
 
-use crate::options::{NativeOption, Options};
+use crate::args::{self, derive_deftly_template_RubyArgs};
 
 /// Keyword arguments accepted by `Wreq::Emulation.new`.
-#[derive(Default, Deserialize)]
+#[derive(Educe, Deftly)]
+#[educe(Default)]
+#[derive_deftly(RubyArgs)]
 struct Builder {
     /// The browser profile to emulate.
-    #[serde(default)]
-    profile: NativeOption<Obj<Profile>>,
+    #[deftly(arg(defer))]
+    profile: Option<Obj<Profile>>,
 
     /// The operating-system profile to emulate.
-    #[serde(default)]
-    platform: NativeOption<Obj<Platform>>,
+    #[deftly(arg(defer))]
+    platform: Option<Obj<Platform>>,
 
     /// Whether HTTP/2 settings are emulated.
     http2: Option<bool>,
 
     /// Whether browser headers are emulated.
     headers: Option<bool>,
-}
-
-// ===== impl Builder =====
-
-impl Builder {
-    /// Deserialize and convert one validated emulation options Hash.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ArgumentError` for unknown or duplicate options and `TypeError`
-    /// for invalid option values.
-    fn from_options(options: Options<'_>) -> Result<Self, Error> {
-        let mut builder = options.validate_keys::<Self>()?.deserialize::<Self>()?;
-        extract_native_option!(options, builder, profile);
-        extract_native_option!(options, builder, platform);
-        Ok(builder)
-    }
 }
 
 // Defines constant registration, `into_ffi`/`from_ffi`, and handlers for
@@ -258,8 +244,8 @@ impl Emulation {
     /// Returns `ArgumentError` for unknown keys or argument count and
     /// `TypeError` for invalid option values.
     fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, Error> {
-        let mut params = Options::from_args(ruby, args, "emulation")?
-            .map(Builder::from_options)
+        let mut params = args::optional_hash::<Emulation>(ruby, args)?
+            .map(|hash| Builder::from_ruby_hash(ruby, hash))
             .transpose()?
             .unwrap_or_default();
 

@@ -25,10 +25,43 @@ def expect_fork_error(label)
   end
 end
 
+def check_fork_in_chunks(response, action)
+  child_pid = nil
+  body = +""
+  block_error = RuntimeError.new("chunk block raised")
+  begin
+    result = response.chunks do |chunk|
+      body << chunk
+      # Fork on the final byte even if the transport splits this small body.
+      next unless body == "ok"
+
+      child_pid = fork
+      next if child_pid
+      break :stopped if action == :break
+      raise block_error if action == :raise
+    end
+  rescue Wreq::ForkError
+    raise unless child_pid.nil? && action == :resume
+    exit! 0
+  rescue RuntimeError => error
+    raise unless child_pid.nil? && action == :raise && error.equal?(block_error)
+    exit! 0
+  end
+
+  abort "incomplete parent response: #{body.inspect}" unless body == "ok"
+  if child_pid.nil?
+    abort "child chunks returned #{result.inspect} after #{action}" unless action == :break && result == :stopped
+    exit! 0
+  end
+
+  _, status = Process.wait2(child_pid)
+  abort "fork inside chunks (#{action}) failed with #{status.inspect}" unless status.success?
+end
+
 server = TCPServer.new("127.0.0.1", 0)
 port = server.addr[1]
 server_pid = fork do
-  3.times do
+  6.times do
     ready = IO.select([server], nil, nil, 10)
     exit! 4 unless ready
 
@@ -125,6 +158,10 @@ rescue => error
 end
 _, gc_status = Process.wait2(gc_pid)
 abort "inherited GC child failed with #{gc_status.inspect}" unless gc_status.success?
+
+%i[resume break raise].each do |action|
+  check_fork_in_chunks(client.get(url), action)
+end
 
 abort "parent request after fork failed" unless client.get(url).bytes == "ok"
 _, server_status = Process.wait2(server_pid)

@@ -1,154 +1,436 @@
-//! Allow usage of unsafe code for FFI with Ruby's GVL functions.
-#![allow(unsafe_code)]
+//! FFI helpers for releasing Ruby's GVL with interrupt cancellation support.
 
-use std::{ffi::c_void, mem::MaybeUninit, ptr::null_mut};
+use std::{
+    ffi::c_void,
+    future::poll_fn,
+    pin::pin,
+    ptr::{from_ref, null_mut},
+    sync::atomic::{AtomicBool, Ordering},
+    task::Poll,
+};
 
+use magnus::{
+    Error, Ruby,
+    rb_sys::{AsRawValue, protect},
+};
 use rb_sys::rb_thread_call_without_gvl;
-use tokio::sync::watch;
+use tokio::sync::Notify;
 
-/// Container for safely passing closure and result through C callback.
+use crate::arch::ProcessLocal;
+
+/// Container for safely passing a closure and its result through a C callback.
 struct Args<F, R> {
     func: Option<F>,
-    result: MaybeUninit<R>,
+    result: Option<R>,
 }
 
-/// Cancellation flag for thread interruption support.
-#[derive(Clone)]
+/// Stack-allocated cancellation flag shared between a no-GVL callback and Ruby's UBF.
+///
+/// No heap allocation is required per no-GVL call: `nogvl_cancellable` keeps the
+/// flag on the calling thread's stack for the entire duration of
+/// `rb_thread_call_without_gvl` and only exposes shared `&CancelFlag` references
+/// to both the callback and Ruby's unblock function.
 pub struct CancelFlag {
-    rx: watch::Receiver<bool>,
-}
-
-struct CancelSender {
-    tx: watch::Sender<bool>,
-}
-
-impl CancelSender {
-    fn new() -> (Self, CancelFlag) {
-        let (tx, rx) = watch::channel(false);
-        (Self { tx }, CancelFlag { rx })
-    }
-
-    fn cancel(&self) {
-        let _ = self.tx.send(true);
-    }
+    cancelled: AtomicBool,
+    notify: Notify,
 }
 
 impl CancelFlag {
-    /// Wait until cancellation is signaled (zero-latency, no polling).
-    pub async fn cancelled(&self) {
-        let mut rx = self.rx.clone();
-        if *rx.borrow_and_update() {
-            return;
+    /// Create an unsignaled cancellation flag.
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
         }
-        loop {
-            if rx.changed().await.is_err() {
-                return;
+    }
+
+    /// Signal cancellation from Ruby's unblock function without calling Ruby APIs.
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        // `notify_one` stores a permit when no waiter is registered yet, so a
+        // signal arriving before `notified().await` cannot be missed.
+        self.notify.notify_one();
+    }
+
+    /// Poll `future` to completion while observing Ruby thread interruption.
+    ///
+    /// Checks the atomic flag and polls `future` before registering a `Notify`
+    /// waiter, avoiding `Notify` mutex locking and `Waker` cloning whenever
+    /// `future` completes on its first poll (such as already-buffered response
+    /// frames or non-full body channels).
+    pub async fn run<F: Future>(&self, future: F) -> Option<F::Output> {
+        let mut future = pin!(future);
+        let mut notified = pin!(self.notify.notified());
+
+        poll_fn(|cx| {
+            if self.cancelled.load(Ordering::Acquire) {
+                return Poll::Ready(None);
             }
-            if *rx.borrow() {
-                return;
+            if let Poll::Ready(output) = future.as_mut().poll(cx) {
+                return Poll::Ready(Some(output));
             }
-        }
+            if notified.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            Poll::Pending
+        })
+        .await
     }
 }
 
-struct UnblockData {
-    sender: CancelSender,
-}
-
+/// Trampoline invoked by `rb_thread_call_without_gvl`.
+///
+/// # Safety
+///
+/// `arg` must be a valid, uniquely accessible pointer to an initialized
+/// `ProcessLocal<Args<F, R>>` that remains alive until this callback returns. `func` must not
+/// call Ruby APIs or unwind across the C ABI boundary.
+#[allow(unsafe_code)]
 unsafe extern "C" fn call_without_gvl<F, R>(arg: *mut c_void) -> *mut c_void
 where
     F: FnOnce() -> R,
-    R: Sized,
 {
-    let args = unsafe { &mut *(arg as *mut Args<F, R>) };
+    // SAFETY: `run_without_gvl` passes an initialized stack slot exclusively
+    // to this callback for the duration of the synchronous native call.
+    let slot = unsafe { &mut *arg.cast::<ProcessLocal<Args<F, R>>>() };
 
-    // Take closure from Option to transfer ownership.
-    if let Some(func) = args.func.take() {
-        args.result.write(func());
+    if let Some(args) = slot.get_mut_if_owned()
+        && let Some(func) = args.func.take()
+    {
+        args.result = Some(func());
     }
 
     null_mut()
 }
 
+/// Ruby unblock function (UBF) invoked from another thread to cancel an in-flight wait.
+///
+/// # Safety
+///
+/// When non-null, `arg` must point to a valid [`CancelFlag`] that remains alive
+/// for the entire duration of `rb_thread_call_without_gvl` and is only accessed
+/// via shared references.
+#[allow(unsafe_code)]
 unsafe extern "C" fn unblock_func(arg: *mut c_void) {
     if !arg.is_null() {
-        let data = unsafe { &*(arg as *const UnblockData) };
-        data.sender.cancel();
+        // SAFETY: The pointer comes from a shared reference to the caller's
+        // stack flag, which outlives the registered UBF. `CancelFlag` is `Sync`.
+        let flag = unsafe { &*arg.cast::<CancelFlag>() };
+        flag.cancel();
     }
 }
 
-/// Executes the given closure without holding the Ruby GVL (Global VM Lock).
+/// Runs native work on the calling Ruby thread with the GVL released.
 ///
-/// WARNING: Do NOT nest calls to [`nogvl`] or [`nogvl_cancellable`] inside each other.
-/// Nesting these functions will cause Ruby thread deadlock, because the inner call
-/// will block waiting for the GVL while the outer call has already released it.
-/// This results in all Ruby threads being suspended indefinitely.
-pub fn nogvl<F, R>(func: F) -> R
+/// The caller must hold the GVL. The closure must avoid Ruby APIs, nested
+/// no-GVL calls, and unwinding across the callback.
+///
+/// # Errors
+///
+/// Propagates Ruby exceptions and non-local jumps from either interrupt check.
+/// Returns `Wreq::ForkError` if a signal handler forks and returns in the child.
+pub fn nogvl<F, R>(ruby: &Ruby, func: F) -> Result<R, Error>
 where
     F: FnOnce() -> R,
-    R: Sized,
 {
-    // Create stable wrapper to keep data valid during callback.
-    let mut args = Args {
-        func: Some(func),
-        result: MaybeUninit::uninit(),
-    };
-
-    let arg_ptr = &mut args as *mut _ as *mut c_void;
-
-    unsafe {
-        rb_thread_call_without_gvl(Some(call_without_gvl::<F, R>), arg_ptr, None, null_mut());
-        args.result.assume_init()
-    }
+    run_without_gvl(ruby, func, None)
 }
 
-/// Executes the given closure without GVL, supporting cancellation via thread interrupt.
+/// Runs native work as in [`nogvl`], with a flag signaled by Ruby's unblock function.
 ///
-/// WARNING: Do NOT nest calls to [`nogvl`] or [`nogvl_cancellable`] inside each other.
-/// Nesting these functions will cause Ruby thread deadlock, because the inner call
-/// will block waiting for the GVL while the outer call has already released it.
-/// This results in all Ruby threads being suspended indefinitely.
-pub fn nogvl_cancellable<F, R>(func: F) -> R
+/// # Errors
+///
+/// A Ruby exception or non-local jump takes precedence over the callback's
+/// result, including a native cancellation or a process ownership error.
+pub fn nogvl_cancellable<F, R>(ruby: &Ruby, func: F) -> Result<R, Error>
 where
-    F: FnOnce(CancelFlag) -> R,
-    R: Sized,
+    F: FnOnce(&CancelFlag) -> R,
 {
-    let (sender, flag) = CancelSender::new();
-    let unblock_data = UnblockData { sender };
+    let flag = CancelFlag::new();
+    run_without_gvl(ruby, || func(&flag), Some(&flag))
+}
 
-    struct Wrapper<F, R> {
-        func: Option<F>,
-        flag: CancelFlag,
-        result: MaybeUninit<R>,
-    }
-
-    let mut wrapper = Wrapper {
+/// Keeps the callback and its output on the caller's side of Ruby's interrupt checks.
+///
+/// # Errors
+///
+/// Preserves Ruby's exception or jump. A child cannot run a parent's callback,
+/// take its result, or destroy either on an interrupt.
+fn run_without_gvl<F, R>(ruby: &Ruby, func: F, flag: Option<&CancelFlag>) -> Result<R, Error>
+where
+    F: FnOnce() -> R,
+{
+    let mut args = ProcessLocal::new(Args {
         func: Some(func),
-        flag,
-        result: MaybeUninit::uninit(),
+        result: None,
+    });
+    let args_ptr = (&raw mut args).cast();
+    let (unblock, flag_ptr) = match flag {
+        Some(flag) => (
+            Some(unblock_func as unsafe extern "C" fn(*mut c_void)),
+            from_ref(flag).cast_mut().cast(),
+        ),
+        None => (None, null_mut()),
     };
 
-    unsafe extern "C" fn call_with_flag<F, R>(arg: *mut c_void) -> *mut c_void
-    where
-        F: FnOnce(CancelFlag) -> R,
-    {
-        let wrapper = unsafe { &mut *(arg as *mut Wrapper<F, R>) };
-        if let Some(func) = wrapper.func.take() {
-            wrapper.result.write(func(wrapper.flag.clone()));
+    protect(|| {
+        #[allow(unsafe_code)]
+        // SAFETY: The Ruby caller holds the GVL. Only the synchronous callback
+        // accesses the stack slot at `args_ptr`. Ruby unregisters the UBF
+        // before checking interrupts on return, so its shared `CancelFlag`
+        // stays live for every invocation. A jump unwinds only to `protect`;
+        // `args` still owns the uncalled closure or its completed output.
+        unsafe {
+            rb_thread_call_without_gvl(Some(call_without_gvl::<F, R>), args_ptr, unblock, flag_ptr);
         }
-        null_mut()
+        ruby.qnil().as_raw()
+    })?;
+    args.into_inner(ruby)?.result.ok_or_else(|| {
+        Error::new(
+            ruby.exception_runtime_error(),
+            "no-GVL callback did not run",
+        )
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::{
+        ptr::null_mut,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
+
+    use magnus::{Error, Ruby, Thread, Value, exception::ExceptionClass, prelude::*};
+    use rb_sys::rb_thread_call_without_gvl2;
+
+    use super::{Args, call_without_gvl, nogvl, nogvl_cancellable};
+    use crate::{arch::ProcessLocal, client::resp::Response, rt::RuntimeHandle};
+
+    fn run<R>(ruby: &Ruby, cancellable: bool, func: impl FnOnce() -> R) -> Result<R, Error> {
+        if cancellable {
+            nogvl_cancellable(ruby, |_| func())
+        } else {
+            nogvl(ruby, func)
+        }
     }
 
-    let wrapper_ptr = &mut wrapper as *mut _ as *mut c_void;
-    let unblock_data_ptr = &unblock_data as *const _ as *mut c_void;
+    // Queue an interrupt for the next no-GVL call without delivering it on return.
+    pub(crate) fn queue_for_next_call<F: FnOnce()>(ruby: &Ruby, wait: F) -> Result<(), Error> {
+        let mut args = ProcessLocal::new(Args::<F, ()> {
+            func: Some(wait),
+            result: None,
+        });
+        // gvl2 may skip the callback when an unrelated interrupt is already pending.
+        while args.get(ruby)?.result.is_none() {
+            ruby.thread_check_ints()?;
+            #[allow(unsafe_code)]
+            // SAFETY: The calling Ruby thread holds the GVL. Only the synchronous
+            // callback borrows this initialized stack slot. The supplied work must
+            // neither call Ruby nor unwind across the callback.
+            unsafe {
+                rb_thread_call_without_gvl2(
+                    Some(call_without_gvl::<F, ()>),
+                    (&raw mut args).cast(),
+                    None,
+                    null_mut(),
+                );
+            }
+        }
+        Ok(())
+    }
 
-    unsafe {
-        rb_thread_call_without_gvl(
-            Some(call_with_flag::<F, R>),
-            wrapper_ptr,
-            Some(unblock_func),
-            unblock_data_ptr,
+    #[derive(Debug)]
+    enum InterruptAt {
+        Entry,
+        Return,
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn signal_caller() {
+        #[allow(unsafe_code)]
+        // SAFETY: SIGUSR1 has a Ruby-installed handler. POSIX raise targets the
+        // calling thread synchronously; no Ruby API or Ruby value is used here.
+        let status = unsafe { libc::raise(libc::SIGUSR1) };
+        assert_eq!(status, 0);
+    }
+
+    #[cfg(unix)]
+    fn check_forked_callback_slots(ruby: &Ruby) -> Result<(), Error> {
+        let fork_error: ExceptionClass = ruby.eval("Wreq::ForkError")?;
+        let owner = std::process::id();
+        for at in [InterruptAt::Entry, InterruptAt::Return] {
+            let trap = match at {
+                InterruptAt::Entry => "Signal.trap(:USR1) { $gvl_child = fork }",
+                InterruptAt::Return => {
+                    "Signal.trap(:USR1) { $gvl_child = fork; raise Interrupt, 'discard output' unless $gvl_child }"
+                }
+            };
+            ruby.eval::<Value>(trap)?;
+            let ran = Arc::new(AtomicBool::new(false));
+            let capture = ran.clone();
+            let work = move || {
+                capture.store(true, Ordering::Relaxed);
+                capture
+            };
+            let result = match at {
+                InterruptAt::Entry => {
+                    queue_for_next_call(ruby, signal_caller)?;
+                    nogvl(ruby, work)
+                }
+                InterruptAt::Return => nogvl(ruby, || {
+                    signal_caller();
+                    work()
+                }),
+            };
+
+            if std::process::id() != owner {
+                let rejected = result.is_err_and(|err| match at {
+                    InterruptAt::Entry => err.is_kind_of(fork_error),
+                    InterruptAt::Return => {
+                        err.is_kind_of(ruby.exception_interrupt())
+                            && err.to_string() == "discard output"
+                    }
+                });
+                let ran_at_expected_time =
+                    ran.load(Ordering::Relaxed) == matches!(at, InterruptAt::Return);
+                let kept_reference = Arc::strong_count(&ran) == 2;
+                ruby.module_process().funcall::<_, _, Value>(
+                    "exit!",
+                    (rejected && ran_at_expected_time && kept_reference,),
+                )?;
+                return Ok(());
+            }
+            let success: bool = ruby.eval("Process.wait2($gvl_child).last.success?")?;
+            assert!(success, "child failed the no-GVL {at:?} check");
+            drop(result?);
+            assert!(ran.load(Ordering::Relaxed));
+            assert_eq!(Arc::strong_count(&ran), 1);
+        }
+        Ok(())
+    }
+
+    // Queue a Ruby interrupt while the main thread is in a specific native callback.
+    fn interrupt_during_wait(ruby: &Ruby) -> (Thread, impl FnOnce() + Send + 'static) {
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        let (started, wait_for_start) = mpsc::channel();
+        let (queued, wait_for_interrupt) = mpsc::channel();
+        let interrupter = ruby.thread_create_from_fn(move |ruby| {
+            nogvl(ruby, || wait_for_start.recv_timeout(TIMEOUT))?
+                .map_err(|err| Error::new(ruby.exception_runtime_error(), err.to_string()))?;
+            let raised = ruby.thread_main().funcall::<_, _, Value>(
+                "raise",
+                (ruby.exception_interrupt(), "interrupt native work"),
+            );
+            let _ = queued.send(());
+            raised
+        });
+
+        let wait = move || {
+            let _ = started.send(());
+            let _ = wait_for_interrupt.recv_timeout(TIMEOUT);
+        };
+        (interrupter, wait)
+    }
+
+    fn check_interrupt(ruby: &Ruby, cancellable: bool, at: InterruptAt) -> Result<(), Error> {
+        let (interrupter, wait) = interrupt_during_wait(ruby);
+        let ran = Arc::new(AtomicBool::new(false));
+        let capture = ran.clone();
+        let work = move || {
+            capture.store(true, Ordering::Relaxed);
+            capture
+        };
+        let result = match at {
+            InterruptAt::Entry => {
+                queue_for_next_call(ruby, wait)?;
+                run(ruby, cancellable, work)
+            }
+            InterruptAt::Return => run(ruby, cancellable, || {
+                wait();
+                work()
+            }),
+        };
+        let _: Value = interrupter.funcall("value", ())?;
+        assert_eq!(result.unwrap_err().to_string(), "interrupt native work");
+        assert_eq!(
+            ran.load(Ordering::Relaxed),
+            matches!(at, InterruptAt::Return)
         );
-        wrapper.result.assume_init()
+        assert_eq!(Arc::strong_count(&ran), 1);
+        Ok(())
+    }
+
+    fn check_interrupted_close(ruby: &Ruby, at: InterruptAt) -> Result<(), Error> {
+        // Dropping this unread stream runs the handshake inside the close callback.
+        struct OnDrop<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for OnDrop<F> {
+            fn drop(&mut self) {
+                if let Some(run) = self.0.take() {
+                    run();
+                }
+            }
+        }
+
+        let (interrupter, wait) = interrupt_during_wait(ruby);
+        let body = match at {
+            InterruptAt::Entry => {
+                queue_for_next_call(ruby, wait)?;
+                wreq::Body::from("ok")
+            }
+            InterruptAt::Return => {
+                let on_drop = OnDrop(Some(wait));
+                wreq::Body::wrap_stream(futures_util::stream::once(async move {
+                    drop(on_drop);
+                    Ok::<_, std::io::Error>("ok")
+                }))
+            }
+        };
+        let response =
+            Response::from_stream(http::Response::new(body).into(), RuntimeHandle::Default);
+        let err = Response::close(ruby, &response).unwrap_err();
+        let _: Value = interrupter.funcall("value", ())?;
+        assert!(err.is_kind_of(ruby.exception_interrupt()));
+        assert_eq!(err.to_string(), "interrupt native work");
+        match at {
+            InterruptAt::Entry => assert_eq!(Response::bytes(ruby, &response)?, "ok"),
+            InterruptAt::Return => {
+                let unavailable: ExceptionClass = ruby.eval("Wreq::MemoryError")?;
+                assert!(
+                    Response::bytes(ruby, &response)
+                        .unwrap_err()
+                        .is_kind_of(unavailable)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ruby_events_at_native_boundaries() {
+        Ruby::init(|ruby| {
+            crate::init(ruby)?;
+            for cancellable in [false, true] {
+                check_interrupt(ruby, cancellable, InterruptAt::Entry)?;
+                check_interrupt(ruby, cancellable, InterruptAt::Return)?;
+            }
+            crate::client::resp::check_repeated_close_rollback(ruby)?;
+            check_interrupted_close(ruby, InterruptAt::Entry)?;
+            check_interrupted_close(ruby, InterruptAt::Return)?;
+            #[cfg(unix)]
+            check_forked_callback_slots(ruby)?;
+            #[cfg(unix)]
+            crate::client::resp::check_unstarted_body_read_drop(ruby)?;
+            #[cfg(unix)]
+            crate::client::req::check_pending_module_upload(ruby)?;
+            #[cfg(unix)]
+            crate::client::req::check_fork_at_response_return(ruby).unwrap();
+            Ok(())
+        })
+        .unwrap();
     }
 }

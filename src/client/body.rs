@@ -2,15 +2,16 @@ pub mod form;
 pub mod json;
 pub mod stream;
 
+use crate::error::type_error;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use magnus::{
     Error, Module, Object, RModule, RString, Ruby, TryConvert, Value, function, method,
-    typed_data::Obj,
+    typed_data::Obj, value::ReprValue,
 };
 
 /// Represents the body of an HTTP request.
-/// Supports text, bytes, and streaming bodies (Proc/Enumerator).
+/// Accepts string-like values as bytes and a body sender as a stream.
 pub enum Body {
     /// Static bytes body
     Bytes(Bytes),
@@ -19,15 +20,32 @@ pub enum Body {
 }
 
 impl TryConvert for Body {
-    fn try_convert(val: Value) -> Result<Self, Error> {
-        let ruby = Ruby::get_with(val);
-        if let Ok(s) = RString::try_convert(val) {
+    /// Convert a request body, giving a string-like sender's bytes precedence over its stream.
+    ///
+    /// # Errors
+    ///
+    /// Propagates exceptions from Ruby's `to_str` unchanged. Invalid body types
+    /// and unavailable stream receivers return binding errors.
+    fn try_convert(value: Value) -> Result<Self, Error> {
+        if let Some(s) = RString::from_value(value) {
             return Ok(Body::Bytes(s.to_bytes()));
         }
+        let converted: Option<Value> = value.check_funcall("to_str", ()).transpose()?;
+        if let Some(string) = converted.and_then(RString::from_value) {
+            return Ok(Body::Bytes(string.to_bytes()));
+        }
 
-        let obj = Obj::<stream::BodySender>::try_convert(val)?;
-        let stream = obj.take_receiver(&ruby)?;
-        Ok(Body::Stream(stream))
+        let ruby = Ruby::get_with(value);
+        if let Ok(sender) = Obj::<stream::BodySender>::try_convert(value) {
+            return sender.take_receiver(&ruby).map(Body::Stream);
+        }
+
+        let reason = if converted.is_some() {
+            "to_str must return a String"
+        } else {
+            "expected a String or Wreq::BodySender"
+        };
+        Err(type_error(&ruby, reason))
     }
 }
 

@@ -73,21 +73,49 @@ sequence:
 4. Reacquire the GVL.
 5. Handle interrupts received while the callback was running.
 
+Both `gvl::nogvl` and `gvl::nogvl_cancellable` wrap this call in Magnus
+`protect`. The calling Rust frame owns the closure until the callback starts
+and holds its output until the second interrupt check succeeds. The process
+that made the call owns both. If Ruby jumps at either check, the owner drops
+the uncalled closure or its output and propagates the original Ruby jump.
+A child skips that cleanup. If a signal handler forks and returns normally in
+the child, the native call returns `Wreq::ForkError`. This prevents the child
+from running an inherited callback or taking its result.
+
+Keep process-bound resources inside the guarded closure or its result. If a
+resource must wait across an earlier no-GVL call, it needs its own guard for
+that interval. For example, a module-level request can already hold an upload
+receiver while it builds its default client.
+
 Ruby may call the unblock function, or UBF, when another thread interacts with
 the blocked thread. The UBF is a request to stop the native operation. It does
 not identify which Ruby exception, if any, is pending.
 
-The UBF in [`src/gvl.rs`](../src/gvl.rs) must only signal cancellation. It must
-not call Ruby APIs or raise an exception while the GVL is released. The request
-future returns its result as a Rust value. Only after the no-GVL call returns
-to the Ruby-owned thread with the GVL may [`src/rt.rs`](../src/rt.rs) map a
-wreq-owned cancellation to the `Wreq::InterruptError` defined in
-[`src/error.rs`](../src/error.rs).
+The UBF signals a cancellation flag and wakes the native wait. When the wait
+observes cancellation, it drops the future and returns `None`. When the future
+completes, the wait returns `Some(output)`, including any native error.
+See [the cancellation flag and UBF](../src/gvl.rs).
 
-Keep cancellation conversion centralized in `rt::block_on`. Request, response,
-and body operations may call `block_on`, but they must not construct their own
-Ruby cancellation exception. `block_on` returns a future's native error
-unchanged so the caller can convert it after the GVL has been reacquired.
+`RuntimeHandle::block_on_with` resolves the runtime with the GVL held, then
+builds and polls the future without it. If Ruby returns control to the caller
+after reacquiring the GVL, this method maps `None` to `Wreq::InterruptError`.
+It passes a completed future's output back to the caller, which maps any native
+error with the GVL held. Both `RuntimeHandle::block_on` and the default-runtime
+helper `rt::block_on` delegate to this path. See [the runtime entry points](../src/rt.rs)
+and [the Ruby exception mapper](../src/error.rs).
+
+Once the response body is buffered, `Response#text` and `Response#json` release
+the GVL to decode the bytes synchronously. Other Ruby threads can run during
+decoding. If another thread calls `Thread#raise` or `Thread#kill` during that
+step, the decoder finishes before Ruby delivers the interrupt. The buffered
+bytes remain available to subsequent reads.
+
+`Response#close` reserves an unread stream before releasing the GVL. If Ruby
+interrupts before the drop callback starts, the owner keeps the same detached
+stream for the next read or close, unless another call has closed it. Repeated
+entry interrupts reuse the stream without wrapping it again. An interrupt on
+return does not undo a completed close. Both paths propagate the original Ruby
+interrupt.
 
 These forms are forbidden for wreq-owned cancellation:
 

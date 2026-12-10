@@ -16,8 +16,11 @@ uses the same Magnus 0.9 series and Rust 1.98 minimum as `wreq-ruby`.
   directions and support typed `i128` and `u128`. JSON input validates object keys,
   finite floats, and container depth. The precision tests also cover the
   private number token shared with `serde_json`.
-- `src/options.rs` validates option names before converting values and attaches
-  the failing field path to Ruby exceptions.
+- The Ruby binding scans top-level client and request keys in
+  [`src/args/fields.rs`](../../src/args/fields.rs). Its
+  [parser template](../../src/args/derive.rs) calls this crate's
+  `options::deserialize_option` for fields such as `basic_auth`, `query`, and
+  `form` so conversion errors identify the failing index or key.
 - `src/error.rs` carries Serde errors until the conversion entry point can use
   its Ruby handle. The deserializer and map serializer check iteration and map
   state.

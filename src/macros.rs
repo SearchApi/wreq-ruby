@@ -1,56 +1,16 @@
+// Same-name options use their field as the setter. A different setter must be explicit.
 macro_rules! apply_option {
-    (set_if_some, $builder:expr, $option:expr, $method:ident) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method(value);
+    ($builder:ident, $options:ident.$field:ident $(, |$value:ident| $arg:expr)?) => {
+        apply_option!($builder, $options.$field => $field $(, |$value| $arg)?);
+    };
+    ($builder:ident, $field:expr => $setter:ident) => {
+        apply_option!($builder, $field => $setter, |value| value);
+    };
+    ($builder:ident, $field:expr => $setter:ident, |$value:ident| $arg:expr) => {
+        if let Some($value) = $field {
+            $builder = $builder.$setter($arg);
         }
     };
-    (set_if_some_ref, $builder:expr, $option:expr, $method:ident) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method(&value);
-        }
-    };
-    (set_if_some_inner, $builder:expr, $option:expr, $method:ident) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method(value.0);
-        }
-    };
-    (set_if_some_into_inner, $builder:expr, $option:expr, $method:ident) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method(value.0.into_inner());
-        }
-    };
-    (set_if_some_map, $builder:expr, $option:expr, $method:ident, $transform:expr) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method($transform(value));
-        }
-    };
-    (set_if_some_map_ref, $builder:expr, $option:expr, $method:ident, $transform:expr) => {
-        if let Some(value) = $option.take() {
-            $builder = $builder.$method($transform(&value));
-        }
-    };
-    (set_if_true, $builder:expr, $option:expr, $method:ident, $default:expr) => {
-        if $option.unwrap_or($default) {
-            $builder = $builder.$method();
-        }
-    };
-}
-
-/// Convert a Ruby-native option whose field name is also its keyword name.
-macro_rules! extract_native_option {
-    ($options:expr, $target:expr, $field:ident) => {{
-        $target.$field.set($options.convert(stringify!($field))?);
-    }};
-    ($options:expr, $target:expr, $field:ident, present) => {{
-        $target
-            .$field
-            .set($options.convert_present(stringify!($field))?);
-    }};
-    ($options:expr, $target:expr, $field:ident, $source:ty => $map:expr) => {{
-        $target
-            .$field
-            .set($options.convert::<$source>(stringify!($field))?.map($map));
-    }};
 }
 
 macro_rules! define_ruby_enum {
@@ -145,13 +105,4 @@ macro_rules! define_ruby_enum {
             ruby.to_symbol(name)
         }
     };
-}
-
-macro_rules! extract_request {
-    ($ruby:expr, $args:expr, $required:ty) => {{
-        let args = magnus::scan_args::scan_args::<$required, (), (), (), magnus::RHash, ()>($args)?;
-        let required = args.required;
-        let request = crate::client::req::Request::new($ruby, args.keywords)?;
-        (required, request)
-    }};
 }

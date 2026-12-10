@@ -3,10 +3,10 @@
 use std::fmt;
 
 use indexmap::IndexSet;
-use magnus::{Error, IntoValue, Ruby, error::ErrorType, value::ReprValue};
+use magnus::{Error, IntoValue, Ruby, Value, error::ErrorType, value::ReprValue};
 use serde::de::DeserializeOwned;
 use serde_ignored::Path;
-use serde_path_to_error::{Deserializer as PathDeserializer, Path as ErrorPath, Track};
+use serde_path_to_error::Segment;
 
 use crate::{de::Deserializer, error::Error as SerdeError};
 
@@ -25,7 +25,7 @@ where
     Input: IntoValue,
     Output: DeserializeOwned,
 {
-    let value: magnus::Value = input.into_value_with(ruby);
+    let value = input.into_value_with(ruby);
     let mut unknown = IndexSet::new();
     {
         let mut callback = |path: Path<'_>| {
@@ -74,17 +74,33 @@ where
     Input: IntoValue,
     Output: DeserializeOwned,
 {
-    let value = input.into_value_with(ruby);
-    let mut track = Track::new();
-    let result = Output::deserialize(PathDeserializer::new(
-        Deserializer::new(ruby, value),
-        &mut track,
-    ));
+    let input = Deserializer::new(ruby, input.into_value_with(ruby));
+    serde_path_to_error::deserialize(input).map_err(|error| {
+        let path = error.path();
+        let path = path.iter().next().map(|_| path.to_string());
+        option_error(ruby, error.into_inner(), path.as_deref())
+    })
+}
 
-    result.map_err(|error| {
-        let path = track.path();
-        let path = path.iter().next().is_some().then_some(&path);
-        option_error(ruby, error, path)
+/// Deserialize one option after its name has been separated from its value.
+///
+/// # Errors
+///
+/// Uses the same exception classes as [`deserialize_options`] and prefixes
+/// nested field names and array indices with the option name.
+pub fn deserialize_option<Output: DeserializeOwned>(
+    ruby: &Ruby,
+    name: &str,
+    value: Value,
+) -> Result<Output, Error> {
+    serde_path_to_error::deserialize(Deserializer::new(ruby, value)).map_err(|error| {
+        let path = error.path();
+        let path = match path.iter().next() {
+            None => name.to_owned(),
+            Some(Segment::Seq { .. }) => format!("{name}{path}"),
+            Some(_) => format!("{name}.{path}"),
+        };
+        option_error(ruby, error.into_inner(), Some(&path))
     })
 }
 
@@ -109,7 +125,7 @@ pub fn contextualize_magnus_error(err: Error, context: fmt::Arguments<'_>) -> Er
 }
 
 /// Convert a Serde error into the Ruby exception expected for an option.
-fn option_error(ruby: &Ruby, error: SerdeError, path: Option<&ErrorPath>) -> Error {
+fn option_error(ruby: &Ruby, error: SerdeError, path: Option<&str>) -> Error {
     match error {
         SerdeError::Runtime(message) => Error::new(
             ruby.exception_arg_error(),
@@ -137,7 +153,7 @@ fn option_error(ruby: &Ruby, error: SerdeError, path: Option<&ErrorPath>) -> Err
 }
 
 /// Prefix an error message when Serde identified the failing option path.
-fn contextualize_message(path: Option<&ErrorPath>, message: String) -> String {
+fn contextualize_message(path: Option<&str>, message: String) -> String {
     match path {
         Some(path) => format!("invalid value for :{path}: {message}"),
         None => message,
@@ -145,7 +161,7 @@ fn contextualize_message(path: Option<&ErrorPath>, message: String) -> String {
 }
 
 /// Build the final Ruby error message without an intermediate context String.
-fn magnus_error_message(error: &Error, path: Option<&ErrorPath>) -> String {
+fn magnus_error_message(error: &Error, path: Option<&str>) -> String {
     match (path, error.error_type()) {
         (Some(path), ErrorType::Error(_, message)) => {
             format!("invalid value for :{path}: {message}")

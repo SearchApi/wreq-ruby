@@ -11,6 +11,15 @@ unless defined?(Wreq)
     # A response belongs to the process that received it. Accessing its metadata
     # or body after inheriting it from a parent raises Wreq::ForkError.
     #
+    # A successful body read with {#bytes}, {#text}, or {#json} buffers the bytes
+    # for repeated reads with any of those methods. Calling {#chunks} on that
+    # buffer raises Wreq::MemoryError and leaves the cached bytes available.
+    # Starting with {#chunks} consumes the body, even if the block exits early.
+    #
+    # Status, headers, and other metadata remain available while another thread
+    # reads the body and after an interrupted read. If a read is interrupted
+    # before the body is buffered, further body reads raise Wreq::MemoryError.
+    #
     # @note Fork safety Keep each response in the process that received it.
     #   Issue a new request in the worker instead of carrying a response through
     #   `fork`.
@@ -26,8 +35,8 @@ unless defined?(Wreq)
     #
     # @example Streaming response
     #   response = client.get("https://example.com/large-file")
-    #   response.stream.each do |chunk|
-    #     # Process chunk
+    #   File.open("download.bin", "wb") do |file|
+    #     response.chunks { |chunk| file.write(chunk) }
     #   end
     class Response
       # Get the HTTP status code as an integer.
@@ -130,15 +139,18 @@ unless defined?(Wreq)
       def bytes
       end
 
-      # Get the response body as text with a specific charset.
-      # This method allows you to specify a default encoding
-      # to use when decoding the response body.
-      # @param default_encoding [String] Default encoding to use (e.g., "UTF-8")
-      # @return [String] Response body decoded as text using the specified encoding
+      # Decode the response body as UTF-8 text. A leading UTF-8, UTF-16LE, or
+      # UTF-16BE byte order mark selects the encoding and is removed from the
+      # text. {#bytes} preserves the mark. Without a mark, the charset in
+      # Content-Type takes precedence over the supplied default. An unrecognized
+      # charset falls back to UTF-8. Invalid byte sequences are replaced with U+FFFD.
+      #
+      # @param default_encoding [String] Charset to use when Content-Type omits it
+      # @return [String] Decoded text in UTF-8
       # @example
       #   html = response.text("ISO-8859-1")
       #   puts html
-      # @raise [Wreq::DecodingError] if body cannot be decoded with the specified encoding
+      # @raise [Wreq::MemoryError] if the response body is no longer available
       # @raise [Wreq::ForkError] if the response belongs to the parent process
       def text(default_encoding = "UTF-8")
       end
@@ -149,7 +161,8 @@ unless defined?(Wreq)
       # values. Fractional and exponent-form numbers are returned as Float values.
       #
       # @return [Object] Parsed JSON (Hash, Array, String, Integer, Float, Boolean, nil)
-      # @raise [Wreq::DecodingError] if body is not valid JSON
+      # @raise [Wreq::DecodingError] if the body contains invalid JSON. The message
+      #   includes the final response URL and the parser's reason for the failure.
       # @raise [Wreq::ForkError] if the response belongs to the parent process
       # @example
       #   data = response.json
@@ -162,10 +175,13 @@ unless defined?(Wreq)
       # This method allows you to process large HTTP responses efficiently,
       # by yielding each chunk of the body as it arrives, without loading
       # the entire response into memory.
+      # If the block forks, the parent can continue streaming. A child that
+      # returns from the block and resumes iteration raises Wreq::ForkError.
       #
       # @return [nil]
       # @yield [chunk] Each chunk of the response body as a binary String
       # @raise [LocalJumpError] if called without a block
+      # @raise [Wreq::MemoryError] if the body is already buffered or consumed
       # @raise [Wreq::TimeoutError, Wreq::BodyError, Wreq::ConnectionResetError, Wreq::RequestError]
       #   if streaming fails while reading the response body
       # @raise [Wreq::ForkError] if the response belongs to the parent process
@@ -182,7 +198,10 @@ unless defined?(Wreq)
       def chunks
       end
 
-      # Close the response and free associated resources.
+      # Discard an unread or buffered response body. Repeated calls are safe.
+      # Status, headers, and other response metadata remain available.
+      # If Ruby interrupts before the unread stream starts closing, the body
+      # remains readable unless another caller has closed it.
       #
       # @return [void]
       # @raise [Wreq::ForkError] if the response belongs to the parent process

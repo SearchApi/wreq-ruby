@@ -284,10 +284,9 @@ impl TryConvert for OrigHeaders {
 mod helper {
     //! Ruby value conversion helpers for `Wreq::Headers`.
 
-    use bytes::Bytes;
-    use http::{HeaderName, HeaderValue};
+    use http::{HeaderMap, HeaderName, HeaderValue};
     use magnus::{
-        Error, RArray, RString, Ruby, Symbol, TryConvert, Value, prelude::*, typed_data::Obj,
+        Error, RArray, RHash, RString, Ruby, Symbol, TryConvert, Value, prelude::*, typed_data::Obj,
     };
 
     use crate::error::{header_name_error, header_type_error, header_value_error};
@@ -300,8 +299,8 @@ mod helper {
     /// Build a header collection from a Ruby source object.
     ///
     /// Accepts another `Wreq::Headers`, a Hash, or any object whose `to_a` result
-    /// contains two-element name-value pairs. Array values are delegated to
-    /// [`Headers::append`] so each value remains a separate occurrence.
+    /// contains two-element name-value pairs. Array values remain separate
+    /// occurrences rather than being comma-folded.
     pub(super) fn from_source(source: Value) -> Result<Headers, Error> {
         let ruby = Ruby::get_with(source);
         if let Ok(headers) = Obj::<Headers>::try_convert(source) {
@@ -314,8 +313,11 @@ mod helper {
             ));
         }
 
+        // Hash#to_a captures the entries before value coercion can mutate the source.
         let pairs: RArray = source.funcall_public("to_a", ())?;
-        let headers = Headers::default();
+        let from_hash = RHash::from_value(source).is_some();
+        // Grow on append: empty arrays add no entries and repeated names share a slot.
+        let mut headers = Headers::default();
         for pair in pairs {
             let pair = RArray::try_convert(pair)
                 .map_err(|_| header_type_error(&ruby, "Expected each header entry to be a pair"))?;
@@ -326,9 +328,39 @@ mod helper {
                 ));
             }
 
-            headers.append(pair.entry(0)?, pair.entry(1)?)?;
+            let name = pair.entry(0)?;
+            let value = pair.entry(1)?;
+            if from_hash {
+                let name = parse_header_name(name)?;
+                append_header_value(&ruby, headers.0.get_mut(), name, value)?;
+            } else {
+                headers.append(name, value)?;
+            }
         }
         Ok(headers)
+    }
+
+    /// Hash inputs check capacity before invoking any value's Ruby coercion.
+    fn append_header_value(
+        ruby: &Ruby,
+        map: &mut HeaderMap,
+        name: HeaderName,
+        value: Value,
+    ) -> Result<(), Error> {
+        if let Some(values) = RArray::from_value(value) {
+            ensure_header_count(ruby, map.len(), 0, values.len())?;
+            for item in values {
+                let header_value = parse_header_value(item)?;
+                map.try_append(name.clone(), header_value)
+                    .map_err(|_| header_count_error(ruby))?;
+            }
+        } else {
+            ensure_header_count(ruby, map.len(), 0, 1)?;
+            let header_value = parse_header_value(value)?;
+            map.try_append(name, header_value)
+                .map_err(|_| header_count_error(ruby))?;
+        }
+        Ok(())
     }
 
     /// Convert a Ruby String or Symbol into a normalized HTTP header name.
@@ -337,17 +369,23 @@ mod helper {
     /// and normalizes the name. Other Ruby types produce `Wreq::BuilderError`.
     pub(super) fn parse_header_name(value: Value) -> Result<HeaderName, Error> {
         let ruby = Ruby::get_with(value);
-        let name = match (RString::from_value(value), Symbol::from_value(value)) {
-            (Some(name), _) => name.to_bytes(),
-            (None, Some(name)) => Bytes::from(name.name()?.replace('_', "-")),
-            (None, None) => {
-                return Err(header_type_error(
-                    &ruby,
-                    "Expected a String or Symbol header name",
-                ));
-            }
-        };
-        HeaderName::from_bytes(name.as_ref()).map_err(|err| header_name_error(&ruby, err))
+        if let Some(name) = RString::from_value(value) {
+            let bytes = name.to_bytes();
+            return HeaderName::from_bytes(&bytes).map_err(|err| header_name_error(&ruby, err));
+        }
+        if let Some(name) = Symbol::from_value(value) {
+            let sym = name.name()?;
+            let result = if sym.contains('_') {
+                HeaderName::from_bytes(sym.replace('_', "-").as_bytes())
+            } else {
+                HeaderName::from_bytes(sym.as_bytes())
+            };
+            return result.map_err(|err| header_name_error(&ruby, err));
+        }
+        Err(header_type_error(
+            &ruby,
+            "Expected a String or Symbol header name",
+        ))
     }
 
     /// Convert a Ruby String or Array of Strings into validated header values.
@@ -365,12 +403,18 @@ mod helper {
 
     /// Convert one Ruby String into a validated HTTP header value.
     ///
-    /// Invalid Ruby types and bytes rejected by [`HeaderValue`] are mapped to
-    /// `Wreq::BuilderError`.
+    /// Ordinary conversion errors and invalid bytes are mapped to
+    /// `Wreq::BuilderError`, while non-`StandardError` exceptions (such as
+    /// `Interrupt` or `SystemExit`) propagate unchanged.
     fn parse_header_value(value: Value) -> Result<HeaderValue, Error> {
         let ruby = Ruby::get_with(value);
-        let value = RString::try_convert(value)
-            .map_err(|_| header_type_error(&ruby, "Expected a String header value"))?;
+        let value = RString::try_convert(value).map_err(|err| {
+            if err.is_kind_of(ruby.exception_standard_error()) {
+                header_type_error(&ruby, "Expected a String header value")
+            } else {
+                err
+            }
+        })?;
         HeaderValue::from_maybe_shared(value.to_bytes())
             .map_err(|err| header_value_error(&ruby, err))
     }

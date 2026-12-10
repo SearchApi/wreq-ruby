@@ -35,6 +35,76 @@ class HeadersTest < Minitest::Test
     assert_equal "application/json", copy["Accept"]
   end
 
+  def test_initialize_uses_pairs_from_overridden_hash_to_a
+    source = {"X-Ignored" => "original"}
+    def source.to_a
+      [["Set-Cookie", "a=1"], ["set-cookie", "b=2"]]
+    end
+
+    headers = Wreq::Headers.new(source)
+
+    assert_equal ["a=1", "b=2"], headers.get_all("Set-Cookie")
+    refute headers.key?("X-Ignored")
+  end
+
+  def test_initialize_snapshots_hash_before_coercing_values
+    source = {}
+    value = Object.new
+    value.define_singleton_method(:to_str) do
+      source["X-Added"] = "late"
+      source.delete("X-Second")
+      "first"
+    end
+    source["X-First"] = value
+    source["X-Second"] = "second"
+
+    headers = Wreq::Headers.new(source)
+
+    assert_equal "late", source["X-Added"]
+    assert_equal({"x-first" => "first", "x-second" => "second"}, headers.to_h)
+  end
+
+  def test_initialize_ignores_empty_arrays_in_a_large_hash
+    source = 24_577.times.to_h { |i| ["X-#{i}", []] }
+
+    assert_empty Wreq::Headers.new(source)
+  end
+
+  def test_initialize_validates_empty_entries_between_repeated_names
+    pairs = [["X-Repeat", "first"], [:x_repeat, []], ["x-repeat", "last"]]
+    assert_equal ["first", "last"], Wreq::Headers.new(pairs).get_all(:x_repeat)
+
+    pairs[1] = ["Bad\nName", []]
+    assert_raises(Wreq::BuilderError) { Wreq::Headers.new(pairs) }
+  end
+
+  def test_initialize_rejects_too_many_distinct_headers
+    source = 32_769.times.to_h { |i| ["X-#{i}", "value"] }
+
+    assert_raises(Wreq::BuilderError) { Wreq::Headers.new(source) }
+  end
+
+  def test_initialize_checks_hash_capacity_before_value_coercion
+    calls = 0
+    value = Object.new
+    value.define_singleton_method(:to_str) do
+      calls += 1
+      nil
+    end
+    values = Array.new(32_769, value)
+
+    error = assert_raises(Wreq::BuilderError) { Wreq::Headers.new("X-Large" => values) }
+    assert_match(/32,768/, error.message)
+    assert_equal 0, calls
+
+    error = assert_raises(Wreq::BuilderError) { Wreq::Headers.new(123 => values) }
+    assert_match(/header name/, error.message)
+
+    error = assert_raises(Wreq::BuilderError) { Wreq::Headers.new([["X-Large", values]]) }
+    assert_match(/header value/, error.message)
+    assert_equal 1, calls
+  end
+
   def test_initialize_from_enumerable_pairs
     source = Class.new do
       include Enumerable
