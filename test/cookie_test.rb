@@ -52,6 +52,19 @@ class CookieTest < Minitest::Test
     assert_equal "cookie must be a Wreq::Cookie or String", error.message
   end
 
+  def test_add_preserves_control_flow_from_cookie_coercion
+    [Interrupt.new("stop"), SystemExit.new(17)].each do |exception|
+      cookie = Object.new
+      cookie.define_singleton_method(:to_str) { raise exception }
+      assert_same exception, assert_raises(exception.class) { @jar.add(cookie, @base_url) }
+    end
+
+    cookie = Object.new
+    cookie.define_singleton_method(:to_str) { throw :skip_cookie, :skipped }
+    assert_equal :skipped, catch(:skip_cookie) { @jar.add(cookie, @base_url) }
+    assert_empty @jar.get_all
+  end
+
   def test_add_multiple_and_remove
     @jar.add("a=1; Path=/", @base_url)
     @jar.add("b=2; Path=/", @base_url)

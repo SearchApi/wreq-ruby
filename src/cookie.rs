@@ -343,7 +343,8 @@ impl Jar {
     /// # Errors
     ///
     /// Returns `Wreq::ForkError` when the jar belongs to a parent process, or
-    /// `TypeError` when `cookie` is neither a [`Cookie`] nor a String.
+    /// `TypeError` for ordinary failures converting `cookie` to a String.
+    /// Ruby exceptions outside `StandardError` and non-local jumps propagate unchanged.
     pub fn add(&self, cookie: Value, url: String) -> Result<(), Error> {
         let ruby = Ruby::get_with(cookie);
         let jar = self.0.get(&ruby)?;
@@ -353,8 +354,13 @@ impl Jar {
             return Ok(());
         }
 
-        let cookie = String::try_convert(cookie)
-            .map_err(|_| type_error(&ruby, "cookie must be a Wreq::Cookie or String"))?;
+        let cookie = String::try_convert(cookie).map_err(|err| {
+            if err.is_kind_of(ruby.exception_standard_error()) {
+                type_error(&ruby, "cookie must be a Wreq::Cookie or String")
+            } else {
+                err
+            }
+        })?;
         gvl::nogvl(|| jar.add(cookie.as_ref(), &url));
         Ok(())
     }
