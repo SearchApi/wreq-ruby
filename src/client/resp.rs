@@ -37,8 +37,8 @@ struct ResponseInner {
 /// than eagerly extracted when the response is constructed.
 struct ResponseState {
     /// Underlying native response retaining metadata (and the live body while
-    /// `body` is [`BodyState::Stream`]). Only absent inside `swap_body`
-    /// while the GVL and the mutable state borrow are held.
+    /// `body` is [`BodyState::Stream`]). Only absent during the first
+    /// detachment, while the GVL and the mutable state borrow are held.
     response: Option<wreq::Response>,
     /// Captured before draining or detaching the live body so `content_length`
     /// stays stable after reading, streaming, or closing the body.
@@ -50,6 +50,8 @@ struct ResponseState {
 enum BodyState {
     /// Unconsumed streaming body still owned by `ResponseState::response`.
     Stream,
+    /// Unread stream restored after an interrupted close, separate from the metadata.
+    Detached(ProcessLocal<wreq::Body>),
     /// Fully read body bytes retained for repeated `bytes`/`text`/`json` calls.
     Buffered(Bytes),
     /// Reserved by `close` until Ruby has checked for entry and return interrupts.
@@ -74,25 +76,23 @@ impl ResponseState {
         }
     }
 
-    /// Preserve metadata and the original length when detaching or restoring a stream.
-    fn swap_body(&mut self, body: &mut wreq::Body) -> Option<()> {
-        let response = self.response.take()?;
-        self.content_length
-            .get_or_insert_with(|| response.content_length());
-        let mut response = HttpResponse::from(response);
-        std::mem::swap(response.body_mut(), body);
-        self.response = Some(wreq::Response::from(response));
-        Some(())
-    }
-
-    fn detach_body(&mut self) -> Option<wreq::Body> {
-        if !matches!(self.body, BodyState::Stream) {
-            return None;
+    /// Separate the live stream from its metadata once, keeping its original process owner.
+    fn detach_body(&mut self) -> Option<ProcessLocal<wreq::Body>> {
+        match std::mem::replace(&mut self.body, BodyState::Consumed) {
+            BodyState::Stream => {
+                let response = self.response.take()?;
+                self.content_length = Some(response.content_length());
+                let mut response = HttpResponse::from(response);
+                let body = std::mem::take(response.body_mut());
+                self.response = Some(wreq::Response::from(response));
+                Some(ProcessLocal::new(body))
+            }
+            BodyState::Detached(body) => Some(body),
+            other => {
+                self.body = other;
+                None
+            }
         }
-        let mut body = wreq::Body::default();
-        self.swap_body(&mut body)?;
-        self.body = BodyState::Consumed;
-        Some(body)
     }
 }
 
@@ -129,15 +129,15 @@ impl Response {
 
     /// Ensure the response body is buffered and return a cheap `Bytes` handle.
     ///
-    /// The future owns the detached body. Only a successful read replaces
-    /// `Consumed` with cached bytes.
+    /// The detached body stays in its process guard until the first poll.
+    /// Only a successful read replaces `Consumed` with cached bytes.
     ///
     /// # Errors
     ///
     /// Returns `Wreq::MemoryError` for an unavailable body, `Wreq::ForkError` if
     /// a trap forked during the wait, or the cancellation or transport error.
     fn collect_bytes(&self, ruby: &Ruby, inner: &ResponseInner) -> Result<Bytes, Error> {
-        let body = {
+        let mut stream = {
             let mut state = Self::borrow_state_mut(ruby, inner)?;
             if let BodyState::Buffered(bytes) = &state.body {
                 return Ok(bytes.clone());
@@ -145,14 +145,13 @@ impl Response {
             state.detach_body().ok_or_else(|| memory_error(ruby))?
         };
 
+        let body = stream.get_mut(ruby)?;
         let bytes = if body.is_end_stream() {
             Bytes::new()
         } else {
             inner
                 .runtime
-                .block_on(ruby, async move {
-                    body.collect().await.map(Collected::to_bytes)
-                })?
+                .block_on(ruby, collect_body(body))?
                 .map_err(|err| wreq_error(ruby, err))?
         };
         // A Ruby trap can fork after collection but before the native wait returns.
@@ -163,7 +162,11 @@ impl Response {
     /// Detach the unbuffered response stream for one-shot `chunks` iteration.
     ///
     /// Leaves `Buffered` bodies intact while reporting `Wreq::MemoryError`.
-    fn take_stream(&self, ruby: &Ruby, inner: &ResponseInner) -> Result<wreq::Body, Error> {
+    fn take_stream(
+        &self,
+        ruby: &Ruby,
+        inner: &ResponseInner,
+    ) -> Result<ProcessLocal<wreq::Body>, Error> {
         Self::borrow_state_mut(ruby, inner)?
             .detach_body()
             .ok_or_else(|| memory_error(ruby))
@@ -182,14 +185,7 @@ impl Response {
     ) -> Result<(), Error> {
         let mut state = Self::borrow_state_mut(ruby, self.0.get(ruby)?)?;
         if matches!(state.body, BodyState::Closing) {
-            if let Some(mut body) = pending {
-                state
-                    .swap_body(body.get_mut(ruby)?)
-                    .ok_or_else(|| memory_error(ruby))?;
-                state.body = BodyState::Stream;
-            } else {
-                state.body = BodyState::Consumed;
-            }
+            state.body = pending.map_or(BodyState::Consumed, BodyState::Detached);
         }
         Ok(())
     }
@@ -408,7 +404,7 @@ impl Response {
         let inner = rb_self.0.get(ruby)?;
         // The Ruby block can fork. Keep the detached body process-local even
         // when a block exception or a non-local return ends iteration.
-        let mut stream = ProcessLocal::new(rb_self.take_stream(ruby, inner)?);
+        let mut stream = rb_self.take_stream(ruby, inner)?;
 
         loop {
             let body = stream.get_mut(ruby)?;
@@ -444,12 +440,31 @@ impl Response {
                 return Ok(());
             };
             state.body = BodyState::Closing;
-            Some(ProcessLocal::new(body))
+            Some(body)
         };
         let result = gvl::nogvl(ruby, || drop(pending.take()));
         // Finish under the GVL even on error, without replacing a Ruby interrupt.
         result.and(rb_self.finish_close(ruby, pending))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_repeated_close_rollback(ruby: &Ruby) -> Result<(), Error> {
+    let response = Response::from_stream(HttpResponse::new("ok").into(), RuntimeHandle::Default);
+    let inner = response.0.get(ruby)?;
+    let mut body = response.take_stream(ruby, inner)?;
+    // A request can clone this fixed body. Wrapping it again would lose that property.
+    *body.get_mut(ruby)? = wreq::Body::from("ok");
+    for _ in 0..2 {
+        Response::borrow_state_mut(ruby, inner)?.body = BodyState::Closing;
+        response.finish_close(ruby, Some(body))?;
+        body = response.take_stream(ruby, inner)?;
+    }
+    assert_eq!(Response::content_length(ruby, &response)?, Some(2));
+    let mut request = wreq::Request::new(http::Method::POST, http::Uri::from_static("/"));
+    *request.body_mut() = Some(std::mem::take(body.get_mut(ruby)?));
+    assert!(request.try_clone().is_some(), "rollback rewrapped the body");
+    Ok(())
 }
 
 /// Resolve response text encoding matching `wreq::Response::text_with_charset`.
@@ -471,6 +486,14 @@ fn resolve_encoding(headers: &HeaderMap, default_encoding: Option<String>) -> &'
     }
 }
 
+/// Take ownership on first poll so dropping an unstarted read leaves the body in its guard.
+async fn collect_body(body: &mut wreq::Body) -> wreq::Result<Bytes> {
+    std::mem::take(body)
+        .collect()
+        .await
+        .map(Collected::to_bytes)
+}
+
 /// Read the next data frame from a streaming `wreq::Body`, skipping trailer frames.
 async fn next_data_chunk(body: &mut wreq::Body) -> Option<wreq::Result<Bytes>> {
     while let Some(frame) = body.frame().await {
@@ -484,6 +507,41 @@ async fn next_data_chunk(body: &mut wreq::Body) -> Option<wreq::Result<Bytes>> {
         }
     }
     None
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn check_unstarted_body_read_drop(ruby: &Ruby) -> Result<(), Error> {
+    use std::sync::Arc;
+
+    use magnus::prelude::*;
+
+    let probe = Arc::new(());
+    let body_ref = probe.clone();
+    let body = wreq::Body::wrap_stream(futures_util::stream::once(async move {
+        drop(body_ref);
+        Ok::<_, std::io::Error>("ok")
+    }));
+    let response = Response::from_stream(http::Response::new(body).into(), RuntimeHandle::Default);
+    let mut stream = response.take_stream(ruby, response.0.get(ruby)?)?;
+    let pending = collect_body(stream.get_mut(ruby)?);
+
+    // An unpolled stream holds one probe reference until its destructor runs.
+    let child: Option<u32> = ruby.eval("Process.fork")?;
+    drop(pending);
+    drop(stream);
+    if let Some(pid) = child {
+        let (_, status): (u32, Value) = ruby.module_process().funcall("wait2", (pid,))?;
+        assert!(
+            status.funcall::<_, _, bool>("success?", ())?,
+            "forked child must skip the inherited body's destructor"
+        );
+        assert_eq!(Arc::strong_count(&probe), 1, "owner must release its body");
+    } else {
+        let skipped_drop = Arc::strong_count(&probe) == 2;
+        ruby.module_process()
+            .funcall::<_, _, Value>("exit!", (skipped_drop,))?;
+    }
+    Ok(())
 }
 
 pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {

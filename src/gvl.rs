@@ -347,8 +347,11 @@ mod tests {
                 check_interrupt(ruby, cancellable, InterruptAt::Entry)?;
                 check_interrupt(ruby, cancellable, InterruptAt::Return)?;
             }
+            crate::client::resp::check_repeated_close_rollback(ruby)?;
             check_interrupted_close(ruby, InterruptAt::Entry)?;
             check_interrupted_close(ruby, InterruptAt::Return)?;
+            #[cfg(unix)]
+            crate::client::resp::check_unstarted_body_read_drop(ruby)?;
             #[cfg(unix)]
             crate::client::req::check_fork_at_response_return(ruby).unwrap();
             Ok(())

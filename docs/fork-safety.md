@@ -44,6 +44,9 @@ before the fork, such as a `Wreq::StatusCode` or `Wreq::TlsInfo`, are separate
 objects and do not retain access to the response.
 
 A response records its owner before the native request returns to Ruby.
+On the first body read, the detached stream stays in a process-local guard
+until the runtime starts reading. If a Ruby signal handler forks and raises
+before the read starts, the child skips the parent's stream destructor.
 When a body read finishes, ownership is checked again before caching or
 returning the bytes: a Ruby signal handler can fork while the GVL is being
 reacquired.
