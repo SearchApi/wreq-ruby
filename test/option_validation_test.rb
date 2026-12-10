@@ -381,6 +381,30 @@ class OptionValidationTest < Minitest::Test
     end
   end
 
+  def test_client_ca_path_conversion_precedes_header_conversion
+    conversions = 0
+    headers = Object.new
+    headers.define_singleton_method(:to_a) do
+      conversions += 1
+      []
+    end
+
+    [:ca_file, :additional_ca_file].each do |path_option|
+      error = assert_raises(TypeError) { Wreq::Client.new(headers: headers, **{path_option => false}) }
+      assert_includes error.message, ":#{path_option}"
+      assert_equal 0, conversions
+    end
+  end
+
+  def test_client_scalar_errors_follow_hash_order
+    options = {"local_address" => "not-an-ip", :referer => "yes"}
+    address_error = assert_raises(ArgumentError) { Wreq::Client.new(**options) }
+    assert_includes address_error.message, ":local_address"
+
+    referer_error = assert_raises(TypeError) { Wreq::Client.new(**options.to_a.reverse.to_h) }
+    assert_includes referer_error.message, ":referer"
+  end
+
   def test_scalar_errors_precede_client_conflicts_and_the_request_redirect_rule
     client_error = assert_raises(TypeError) do
       Wreq::Client.new(timeout: "slow", http1_only: true, http2_only: true)

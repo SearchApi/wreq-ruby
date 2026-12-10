@@ -61,9 +61,11 @@ struct Builder {
     path: Option<String>,
 
     /// The signed Max-Age lifetime in seconds.
+    #[deftly(arg(defer))]
     max_age: Option<i64>,
 
     /// The expiration converted from a Ruby `Time` or Numeric value.
+    #[deftly(arg(defer))]
     expires: Option<CookieExpiration>,
 
     /// Whether the cookie is inaccessible to client-side scripts.
@@ -73,6 +75,7 @@ struct Builder {
     secure: Option<bool>,
 
     /// The SameSite policy.
+    #[deftly(arg(defer))]
     same_site: Option<Obj<SameSite>>,
 }
 

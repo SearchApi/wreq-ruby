@@ -3,6 +3,16 @@
 require "test_helper"
 
 class EmulationTest < Minitest::Test
+  def test_converts_booleans_in_input_order_before_profile_and_platform
+    options = {platform: true, profile: true, headers: :invalid, http2: :invalid}
+
+    %i[headers http2 profile platform].each do |key|
+      error = assert_raises(TypeError) { Wreq::Emulation.new(**options) }
+      assert_includes error.message, ":#{key}:"
+      options.delete(key)
+    end
+  end
+
   def test_expected_browser_profiles_are_registered
     versions_by_browser = {
       "Chrome" => 151..158,

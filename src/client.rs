@@ -32,6 +32,13 @@ use crate::{
 #[educe(Default)]
 #[derive_deftly(RubyArgs)]
 struct Builder {
+    // Convert CA paths before the other deferred options can call into Ruby.
+    /// Path to a PEM CA bundle that replaces the default trust store.
+    #[deftly(arg(defer))]
+    ca_file: Option<PathBuf>,
+    /// Path to a PEM CA bundle added to the TLS backend's default certificate paths.
+    #[deftly(arg(defer))]
+    additional_ca_file: Option<PathBuf>,
     /// The emulation option for the client.
     #[deftly(arg(defer))]
     emulation: Option<Emulation>,
@@ -103,14 +110,8 @@ struct Builder {
     verify: Option<bool>,
     /// Whether to retain peer certificate data on responses.
     tls_info: Option<bool>,
-    /// Path to a PEM CA bundle that replaces the default trust store.
-    #[deftly(arg(defer))]
-    ca_file: Option<PathBuf>,
     /// Raw PEM certificate content that replaces the default trust store.
     ca_pem: Option<String>,
-    /// Path to a PEM CA bundle added to the TLS backend's default certificate paths.
-    #[deftly(arg(defer))]
-    additional_ca_file: Option<PathBuf>,
     /// Raw PEM certificate content added to the TLS backend's default certificate paths.
     additional_ca_pem: Option<String>,
 

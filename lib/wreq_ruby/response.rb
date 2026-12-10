@@ -139,9 +139,11 @@ unless defined?(Wreq)
       def bytes
       end
 
-      # Decode the response body as UTF-8 text. The charset in Content-Type
-      # takes precedence over the supplied default. An unrecognized charset
-      # falls back to UTF-8. Invalid byte sequences are replaced with U+FFFD.
+      # Decode the response body as UTF-8 text. A leading UTF-8, UTF-16LE, or
+      # UTF-16BE byte order mark selects the encoding and is removed from the
+      # text. {#bytes} preserves the mark. Without a mark, the charset in
+      # Content-Type takes precedence over the supplied default. An unrecognized
+      # charset falls back to UTF-8. Invalid byte sequences are replaced with U+FFFD.
       #
       # @param default_encoding [String] Charset to use when Content-Type omits it
       # @return [String] Decoded text in UTF-8
