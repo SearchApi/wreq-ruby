@@ -8,7 +8,7 @@ use magnus::{
 use wreq::Proxy;
 
 use crate::{
-    client::body::json::Json,
+    client::body::{Body, json::Json},
     cookie::Cookies,
     emulate::Emulation,
     error::{argument_error, type_error, wreq_error},
@@ -18,10 +18,14 @@ use crate::{
 
 /// Convert a Ruby argument into a typed Rust value.
 ///
-/// Implementations return the raw Ruby conversion error. Callers wrap ordinary
+/// Implementations return the raw Ruby conversion error. By default, callers wrap ordinary
 /// failures with [`crate::error::arg_value_error`] to attach the option name while
 /// preserving non-`StandardError` control-flow exceptions.
 pub(crate) trait FromRubyArg: Sized {
+    /// Pass existing Ruby exception objects through unchanged. Errors created
+    /// by the binding still receive the option name.
+    const PRESERVE_RUBY_EXCEPTIONS: bool = false;
+
     /// Convert `value` into `Self` using `ruby`.
     ///
     /// # Errors
@@ -124,6 +128,14 @@ impl<T: TypedData> FromRubyArg for Obj<T> {
     #[inline]
     fn from_ruby_arg(_ruby: &Ruby, value: Value) -> Result<Self, Error> {
         Obj::<T>::try_convert(value)
+    }
+}
+
+impl FromRubyArg for Body {
+    const PRESERVE_RUBY_EXCEPTIONS: bool = true;
+
+    fn from_ruby_arg(_ruby: &Ruby, value: Value) -> Result<Self, Error> {
+        Self::try_convert(value)
     }
 }
 

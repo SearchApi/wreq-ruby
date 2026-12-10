@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use indexmap::IndexSet;
-use magnus::{Error, RHash, Ruby, Value, r_hash::ForEach, value::Qtrue};
+use magnus::{Error, RHash, Ruby, Value, error::ErrorType, r_hash::ForEach, value::Qtrue};
 
 use super::{FromRubyArg, value};
 use crate::error::{arg_value_error, argument_error};
@@ -81,7 +81,13 @@ impl Field {
 
 #[inline]
 pub(crate) fn convert<T: FromRubyArg>(ruby: &Ruby, name: &str, value: Value) -> Result<T, Error> {
-    T::from_ruby_arg(ruby, value).map_err(|err| arg_value_error(name, err))
+    T::from_ruby_arg(ruby, value).map_err(|err| {
+        if T::PRESERVE_RUBY_EXCEPTIONS && matches!(err.error_type(), ErrorType::Exception(_)) {
+            err
+        } else {
+            arg_value_error(name, err)
+        }
+    })
 }
 
 /// Return `ArgumentError` listing each unknown option in first-seen order.
