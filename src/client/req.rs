@@ -191,7 +191,7 @@ struct Builder {
     #[deftly(arg(present, defer))]
     json: Option<Json>,
     /// The body to use for the request.
-    #[deftly(arg(consume))]
+    #[deftly(arg(consume, with = "Body::from_option"))]
     body: Option<Body>,
 }
 

@@ -57,7 +57,7 @@
 //! struct Payload {
 //!     #[deftly(arg(present, defer))]
 //!     json: Option<Json>,
-//!     #[deftly(arg(consume))]
+//!     #[deftly(arg(consume, with = "Body::from_option"))]
 //!     body: Option<Body>,
 //! }
 //!
@@ -82,6 +82,9 @@
 //!   `json: nil` sends JSON null.
 //! - `serde` deserializes a structured value through Serde. For example,
 //!   `query` retains the path to a nested conversion error.
+//! - `with = "path"` calls a converter with `(&Ruby, &str, Value)` and propagates
+//!   its errors directly. The body converter labels its own errors and preserves
+//!   exceptions raised by the caller's `to_str`.
 //! - `supported = "SUPPORTS_INTERFACE"` checks a boolean at the given Rust path
 //!   before converting a supplied value. Guard the platform-specific setter
 //!   separately, as `Builder::apply_to` does for `interface`.
@@ -163,7 +166,9 @@ derive_deftly::define_derive_deftly! {
     ${defcond LAST fmeta(arg(defer(last)))}
     ${define CONVERT {
         if let Some((name, value)) = raw.$fname().into_parts() {
-            Some(${if fmeta(arg(serde)) {
+            Some(${select1 fmeta(arg(with)) {
+                ${fmeta(arg(with)) as path}(ruby, name, value)?
+            } else if fmeta(arg(serde)) {
                 ::serde_magnus::options::deserialize_option(ruby, name, value)?
             } else {
                 $crate::args::fields::convert(ruby, name, value)?

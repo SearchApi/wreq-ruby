@@ -69,12 +69,8 @@ unless defined?(Wreq)
     # Send an HTTP request.
     #
     # If a {Wreq::BodySender}'s `to_str` returns a String, the request sends
-    # those bytes and leaves the sender's queued chunks available for streaming.
-    #
-    # If a raw body's `to_str` raises a `StandardError`, wreq tries to raise the
-    # same class with `:body` added to the message. If the exception constructor
-    # raises when given that single message, the caller receives the constructor's
-    # exception. Exceptions outside `StandardError`, such as `Interrupt`, propagate unchanged.
+    # those bytes. If it raises, the request stops before sending. In both
+    # cases, the sender's queued chunks remain available for a later request.
     #
     # @param method [Wreq::Method] HTTP method to use
     # @param url [String] Target URL
@@ -103,6 +99,8 @@ unless defined?(Wreq)
     # @param json [Object, nil] JSON body serialized by the native encoder; Integer values retain arbitrary precision
     # @param body [String, #to_str, Wreq::BodySender, nil] Raw or streaming request body.
     # @return [Wreq::Response] HTTP response
+    # @raise [Exception] if the body's `to_str` raises, the caller receives
+    #   the same exception object with its original message
     # @raise [TypeError, ArgumentError, Wreq::BuilderError] if a known option
     #   value cannot be converted, validated, or built
     # @raise [Wreq::ForkError] if the child inherited an initialized wreq-ruby runtime

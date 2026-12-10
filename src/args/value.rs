@@ -8,7 +8,7 @@ use magnus::{
 use wreq::Proxy;
 
 use crate::{
-    client::body::{Body, json::Json},
+    client::body::json::Json,
     cookie::Cookies,
     emulate::Emulation,
     error::{argument_error, type_error, wreq_error},
@@ -149,5 +149,4 @@ impl_from_ruby_try_convert!(
     UserAgent,
     Cookies,
     Json,
-    Body,
 );
