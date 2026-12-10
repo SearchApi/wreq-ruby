@@ -43,6 +43,12 @@ headers, socket addresses, TLS information, and body methods. Values copied out
 before the fork, such as a `Wreq::StatusCode` or `Wreq::TlsInfo`, are separate
 objects and do not retain access to the response.
 
+The process that starts a native call owns its pending work and its result.
+This includes an upload receiver waiting for a client and a newly built client
+waiting for Ruby to return from a signal handler. A child skips their cleanup
+if the handler raises. If the handler returns in the child, the interrupted
+native call raises `Wreq::ForkError`.
+
 A response records its owner before the native request returns to Ruby.
 On the first body read, the detached stream stays in a process-local guard
 until the runtime starts reading. If a Ruby signal handler forks and raises

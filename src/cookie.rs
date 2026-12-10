@@ -334,16 +334,19 @@ impl Jar {
     /// `TypeError` when `cookie` is neither a [`Cookie`] nor a String.
     pub fn add(&self, cookie: Value, url: String) -> Result<(), Error> {
         let ruby = Ruby::get_with(cookie);
-        let jar = self.clone_store(&ruby)?;
+        // Preserve the inherited-jar error before running a Ruby string conversion.
+        self.0.get(&ruby)?;
 
         if let Ok(cookie) = Obj::<Cookie>::try_convert(cookie) {
             let cookie = cookie.clone_for_jar();
-            return gvl::nogvl(&ruby, || jar.add(cookie, &url));
+            let jar = self.clone_store(&ruby)?;
+            return gvl::nogvl(&ruby, move || jar.add(cookie, &url));
         }
 
         let cookie = String::try_convert(cookie)
             .map_err(|_| type_error(&ruby, "cookie must be a Wreq::Cookie or String"))?;
-        gvl::nogvl(&ruby, || jar.add(cookie.as_ref(), &url))
+        let jar = self.clone_store(&ruby)?;
+        gvl::nogvl(&ruby, move || jar.add(cookie.as_ref(), &url))
     }
 
     /// Remove a cookie from this jar by name and URL.
@@ -353,7 +356,7 @@ impl Jar {
     /// Returns `Wreq::ForkError` when the jar belongs to a parent process.
     pub fn remove(ruby: &Ruby, rb_self: &Self, name: String, url: String) -> Result<(), Error> {
         let jar = rb_self.clone_store(ruby)?;
-        gvl::nogvl(ruby, || jar.remove(name, &url))
+        gvl::nogvl(ruby, move || jar.remove(name, &url))
     }
 
     /// Clear all cookies in this jar.
@@ -363,7 +366,7 @@ impl Jar {
     /// Returns `Wreq::ForkError` when the jar belongs to a parent process.
     pub fn clear(ruby: &Ruby, rb_self: &Self) -> Result<(), Error> {
         let jar = rb_self.clone_store(ruby)?;
-        gvl::nogvl(ruby, || jar.clear())
+        gvl::nogvl(ruby, move || jar.clear())
     }
 
     /// Clone the shared native store in the process that created this jar.

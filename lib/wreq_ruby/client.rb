@@ -211,7 +211,8 @@ unless defined?(Wreq)
       #   value cannot be converted or validated.
       # @raise [Wreq::BuilderError, Wreq::TlsError] if the native client cannot
       #   be initialized.
-      # @raise [Wreq::ForkError] if :cookie_provider belongs to a parent process.
+      # @raise [Wreq::ForkError] if :cookie_provider belongs to a parent process
+      #   or a signal handler forks and returns in the child during native construction.
       # @example Minimal client
       #   client = Wreq::Client.new
       #

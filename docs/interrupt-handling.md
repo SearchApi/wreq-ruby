@@ -75,9 +75,17 @@ sequence:
 
 Both `gvl::nogvl` and `gvl::nogvl_cancellable` wrap this call in Magnus
 `protect`. The calling Rust frame owns the closure until the callback starts
-and holds its output until the second interrupt check succeeds. If Ruby jumps
-at either check, Rust drops the uncalled closure or the completed output before
-Magnus propagates the original exception or resumes thread termination.
+and holds its output until the second interrupt check succeeds. The process
+that made the call owns both. If Ruby jumps at either check, the owner drops
+the uncalled closure or its output and propagates the original Ruby jump.
+A child skips that cleanup. If a signal handler forks and returns normally in
+the child, the native call returns `Wreq::ForkError`. This prevents the child
+from running an inherited callback or taking its result.
+
+Keep process-bound resources inside the guarded closure or its result. If a
+resource must wait across an earlier no-GVL call, it needs its own guard for
+that interval. For example, a module-level request can already hold an upload
+receiver while it builds its default client.
 
 Ruby may call the unblock function, or UBF, when another thread interacts with
 the blocked thread. The UBF is a request to stop the native operation. It does

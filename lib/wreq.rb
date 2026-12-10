@@ -42,6 +42,9 @@ unless defined?(Wreq)
   # its own runtime and connection pool. Clients, responses, body senders, and
   # cookie jars belong to the process that created them and must be recreated
   # in the worker. wreq-ruby does not rebuild inherited objects.
+  # If a signal handler forks during a native wait and returns in the child,
+  # the pending call raises Wreq::ForkError there. An exception raised by the
+  # handler itself propagates unchanged.
   #
   # Accessing an inherited native-backed object raises Wreq::ForkError even if
   # the parent did not start the runtime. If the parent did start it, the child

@@ -156,7 +156,8 @@ impl Client {
     /// Extra arguments, unknown or duplicate keys, unsupported options, and
     /// conflicting or ineffective combinations raise `ArgumentError`. Conversion
     /// errors retain their Ruby class and name the option. An inherited cookie
-    /// provider raises `Wreq::ForkError`. Native client build errors propagate.
+    /// provider or a fork during native construction raises `Wreq::ForkError`
+    /// in the child. Native client build errors propagate.
     pub fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, magnus::Error> {
         let params = match args::optional_hash::<Self>(ruby, args)? {
             None => Builder::default(),
@@ -200,9 +201,10 @@ impl Client {
     /// process or `ArgumentError` if a CA file cannot be read. Native build
     /// failures are mapped only after the GVL has been reacquired.
     fn build(ruby: &Ruby, params: Builder) -> Result<wreq::Client, magnus::Error> {
+        // Reading a CA file can release the GVL before the builder takes the store.
         let cookie_provider = params
             .cookie_provider
-            .map(|jar| jar.clone_store(ruby))
+            .map(|jar| jar.clone_store(ruby).map(ProcessLocal::new))
             .transpose()?;
         let ca_bundle = ca::CaBundle::from_options(
             ruby,
@@ -211,6 +213,9 @@ impl Client {
             params.additional_ca_file,
             params.additional_ca_pem,
         )?;
+        let cookie_provider = cookie_provider
+            .map(|store| store.into_inner(ruby))
+            .transpose()?;
         let result = gvl::nogvl(ruby, || {
             let mut builder = wreq::Client::builder();
 

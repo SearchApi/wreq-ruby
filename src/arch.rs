@@ -63,6 +63,29 @@ impl<T> ProcessLocal<T> {
         Ok(&mut self.value)
     }
 
+    /// Borrow a callback slot before entering native work, where Ruby errors cannot be built.
+    pub(crate) fn get_mut_if_owned(&mut self) -> Option<&mut T> {
+        #[cfg(unix)]
+        if self.owner.forked_process_ids().is_some() {
+            return None;
+        }
+        Some(&mut self.value)
+    }
+
+    /// Transfer the value to its creating process.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Wreq::ForkError` in a child, leaving the inherited value untouched.
+    pub(crate) fn into_inner(self, ruby: &Ruby) -> Result<T, magnus::Error> {
+        self.check_owner(ruby)?;
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: The owner check succeeded and consuming self prevents further access.
+        // Suppressing the wrapper's Drop transfers the sole drop obligation to the caller.
+        // The process token contains only a generation snapshot and a PID.
+        Ok(unsafe { ManuallyDrop::take(&mut this.value) })
+    }
+
     #[inline]
     fn check_owner(&self, ruby: &Ruby) -> Result<(), magnus::Error> {
         #[cfg(unix)]

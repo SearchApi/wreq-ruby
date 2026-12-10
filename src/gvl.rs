@@ -16,6 +16,8 @@ use magnus::{
 use rb_sys::rb_thread_call_without_gvl;
 use tokio::sync::Notify;
 
+use crate::arch::ProcessLocal;
+
 /// Container for safely passing a closure and its result through a C callback.
 struct Args<F, R> {
     func: Option<F>,
@@ -81,7 +83,7 @@ impl CancelFlag {
 /// # Safety
 ///
 /// `arg` must be a valid, uniquely accessible pointer to an initialized
-/// `Args<F, R>` that remains alive until this callback returns. `func` must not
+/// `ProcessLocal<Args<F, R>>` that remains alive until this callback returns. `func` must not
 /// call Ruby APIs or unwind across the C ABI boundary.
 #[allow(unsafe_code)]
 unsafe extern "C" fn call_without_gvl<F, R>(arg: *mut c_void) -> *mut c_void
@@ -90,9 +92,11 @@ where
 {
     // SAFETY: `run_without_gvl` passes an initialized stack slot exclusively
     // to this callback for the duration of the synchronous native call.
-    let args = unsafe { &mut *arg.cast::<Args<F, R>>() };
+    let slot = unsafe { &mut *arg.cast::<ProcessLocal<Args<F, R>>>() };
 
-    if let Some(func) = args.func.take() {
+    if let Some(args) = slot.get_mut_if_owned()
+        && let Some(func) = args.func.take()
+    {
         args.result = Some(func());
     }
 
@@ -124,6 +128,7 @@ unsafe extern "C" fn unblock_func(arg: *mut c_void) {
 /// # Errors
 ///
 /// Propagates Ruby exceptions and non-local jumps from either interrupt check.
+/// Returns `Wreq::ForkError` if a signal handler forks and returns in the child.
 pub fn nogvl<F, R>(ruby: &Ruby, func: F) -> Result<R, Error>
 where
     F: FnOnce() -> R,
@@ -136,7 +141,7 @@ where
 /// # Errors
 ///
 /// A Ruby exception or non-local jump takes precedence over the callback's
-/// result, including a native cancellation.
+/// result, including a native cancellation or a process ownership error.
 pub fn nogvl_cancellable<F, R>(ruby: &Ruby, func: F) -> Result<R, Error>
 where
     F: FnOnce(&CancelFlag) -> R,
@@ -149,16 +154,16 @@ where
 ///
 /// # Errors
 ///
-/// Preserves Ruby's exception or jump. Reports a runtime error if Ruby
-/// returns normally without running the callback.
+/// Preserves Ruby's exception or jump. A child cannot run a parent's callback,
+/// take its result, or destroy either on an interrupt.
 fn run_without_gvl<F, R>(ruby: &Ruby, func: F, flag: Option<&CancelFlag>) -> Result<R, Error>
 where
     F: FnOnce() -> R,
 {
-    let mut args = Args {
+    let mut args = ProcessLocal::new(Args {
         func: Some(func),
         result: None,
-    };
+    });
     let args_ptr = (&raw mut args).cast();
     let (unblock, flag_ptr) = match flag {
         Some(flag) => (
@@ -180,7 +185,7 @@ where
         }
         ruby.qnil().as_raw()
     })?;
-    args.result.ok_or_else(|| {
+    args.into_inner(ruby)?.result.ok_or_else(|| {
         Error::new(
             ruby.exception_runtime_error(),
             "no-GVL callback did not run",
@@ -189,7 +194,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         ptr::null_mut,
         sync::{
@@ -204,7 +209,7 @@ mod tests {
     use rb_sys::rb_thread_call_without_gvl2;
 
     use super::{Args, call_without_gvl, nogvl, nogvl_cancellable};
-    use crate::{client::resp::Response, rt::RuntimeHandle};
+    use crate::{arch::ProcessLocal, client::resp::Response, rt::RuntimeHandle};
 
     fn run<R>(ruby: &Ruby, cancellable: bool, func: impl FnOnce() -> R) -> Result<R, Error> {
         if cancellable {
@@ -214,18 +219,19 @@ mod tests {
         }
     }
 
-    // Give the raising thread the GVL without delivering its interrupt on return.
-    fn queue_for_next_call<F: FnOnce()>(ruby: &Ruby, wait: F) -> Result<(), Error> {
-        let mut args: Args<F, ()> = Args {
+    // Queue an interrupt for the next no-GVL call without delivering it on return.
+    pub(crate) fn queue_for_next_call<F: FnOnce()>(ruby: &Ruby, wait: F) -> Result<(), Error> {
+        let mut args = ProcessLocal::new(Args::<F, ()> {
             func: Some(wait),
             result: None,
-        };
+        });
         // gvl2 may skip the callback when an unrelated interrupt is already pending.
-        while args.result.is_none() {
+        while args.get(ruby)?.result.is_none() {
             ruby.thread_check_ints()?;
             #[allow(unsafe_code)]
             // SAFETY: The calling Ruby thread holds the GVL. Only the synchronous
-            // callback borrows this initialized stack slot and it only uses Rust channels.
+            // callback borrows this initialized stack slot. The supplied work must
+            // neither call Ruby nor unwind across the callback.
             unsafe {
                 rb_thread_call_without_gvl2(
                     Some(call_without_gvl::<F, ()>),
@@ -238,9 +244,74 @@ mod tests {
         Ok(())
     }
 
+    #[derive(Debug)]
     enum InterruptAt {
         Entry,
         Return,
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn signal_caller() {
+        #[allow(unsafe_code)]
+        // SAFETY: SIGUSR1 has a Ruby-installed handler. POSIX raise targets the
+        // calling thread synchronously; no Ruby API or Ruby value is used here.
+        let status = unsafe { libc::raise(libc::SIGUSR1) };
+        assert_eq!(status, 0);
+    }
+
+    #[cfg(unix)]
+    fn check_forked_callback_slots(ruby: &Ruby) -> Result<(), Error> {
+        let fork_error: ExceptionClass = ruby.eval("Wreq::ForkError")?;
+        let owner = std::process::id();
+        for at in [InterruptAt::Entry, InterruptAt::Return] {
+            let trap = match at {
+                InterruptAt::Entry => "Signal.trap(:USR1) { $gvl_child = fork }",
+                InterruptAt::Return => {
+                    "Signal.trap(:USR1) { $gvl_child = fork; raise Interrupt, 'discard output' unless $gvl_child }"
+                }
+            };
+            ruby.eval::<Value>(trap)?;
+            let ran = Arc::new(AtomicBool::new(false));
+            let capture = ran.clone();
+            let work = move || {
+                capture.store(true, Ordering::Relaxed);
+                capture
+            };
+            let result = match at {
+                InterruptAt::Entry => {
+                    queue_for_next_call(ruby, signal_caller)?;
+                    nogvl(ruby, work)
+                }
+                InterruptAt::Return => nogvl(ruby, || {
+                    signal_caller();
+                    work()
+                }),
+            };
+
+            if std::process::id() != owner {
+                let rejected = result.is_err_and(|err| match at {
+                    InterruptAt::Entry => err.is_kind_of(fork_error),
+                    InterruptAt::Return => {
+                        err.is_kind_of(ruby.exception_interrupt())
+                            && err.to_string() == "discard output"
+                    }
+                });
+                let ran_at_expected_time =
+                    ran.load(Ordering::Relaxed) == matches!(at, InterruptAt::Return);
+                let kept_reference = Arc::strong_count(&ran) == 2;
+                ruby.module_process().funcall::<_, _, Value>(
+                    "exit!",
+                    (rejected && ran_at_expected_time && kept_reference,),
+                )?;
+                return Ok(());
+            }
+            let success: bool = ruby.eval("Process.wait2($gvl_child).last.success?")?;
+            assert!(success, "child failed the no-GVL {at:?} check");
+            drop(result?);
+            assert!(ran.load(Ordering::Relaxed));
+            assert_eq!(Arc::strong_count(&ran), 1);
+        }
+        Ok(())
     }
 
     // Queue a Ruby interrupt while the main thread is in a specific native callback.
@@ -351,7 +422,11 @@ mod tests {
             check_interrupted_close(ruby, InterruptAt::Entry)?;
             check_interrupted_close(ruby, InterruptAt::Return)?;
             #[cfg(unix)]
+            check_forked_callback_slots(ruby)?;
+            #[cfg(unix)]
             crate::client::resp::check_unstarted_body_read_drop(ruby)?;
+            #[cfg(unix)]
+            crate::client::req::check_pending_module_upload(ruby)?;
             #[cfg(unix)]
             crate::client::req::check_fork_at_response_return(ruby).unwrap();
             Ok(())

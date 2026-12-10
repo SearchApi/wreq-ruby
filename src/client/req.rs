@@ -12,7 +12,7 @@ use super::{
     body::{Body, form::Form, json::Json},
 };
 use crate::{
-    arch::SUPPORTS_INTERFACE,
+    arch::{ProcessLocal, SUPPORTS_INTERFACE},
     args::{self, derive_deftly_template_RubyArgs},
     client::{query::Query, resp::Response},
     cookie::Cookies,
@@ -325,12 +325,19 @@ where
     F: FnOnce(wreq::Client) -> Fut,
     Fut: Future<Output = wreq::Result<wreq::Response>>,
 {
-    let (client, runtime) = match client {
-        Some(client) => (client.inner.get(ruby)?.clone(), client.runtime.clone()),
-        None => (
-            Client::build(ruby, Default::default())?,
-            RuntimeHandle::Default,
+    let (client, runtime, make_future) = match client {
+        Some(client) => (
+            client.inner.get(ruby)?.clone(),
+            client.runtime.clone(),
+            make_future,
         ),
+        None => {
+            // Building the default client releases the GVL while request options
+            // may already own an upload receiver detached from its BodySender.
+            let pending = ProcessLocal::new(make_future);
+            let client = Client::build(ruby, Default::default())?;
+            (client, RuntimeHandle::Default, pending.into_inner(ruby)?)
+        }
     };
     // Ruby can fork while reacquiring the GVL, even before exposing the response.
     runtime
@@ -341,16 +348,52 @@ where
 }
 
 #[cfg(all(test, unix))]
+pub(crate) fn check_pending_module_upload(ruby: &Ruby) -> Result<(), magnus::Error> {
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use magnus::prelude::*;
+    use tokio::sync::mpsc;
+
+    use crate::gvl::tests::{queue_for_next_call, signal_caller};
+
+    let probe = Arc::<[u8]>::from(&b"ok"[..]);
+    let (tx, rx) = mpsc::channel(1);
+    tx.try_send(Bytes::from_owner(probe.clone())).unwrap();
+    drop(tx);
+    let body = Body::Stream(super::body::stream::ReceiverStream::new(rx));
+
+    let owner = std::process::id();
+    ruby.eval::<Value>(
+        "Signal.trap(:USR1) { $upload_child = fork; raise Interrupt, 'cancel pending upload' }",
+    )?;
+    queue_for_next_call(ruby, signal_caller)?;
+    let result = send_on_runtime(ruby, None, move |_| async move {
+        drop(body);
+        Ok(http::Response::new("ok").into())
+    });
+    let interrupted = result.is_err_and(|err| {
+        err.is_kind_of(ruby.exception_interrupt()) && err.to_string() == "cancel pending upload"
+    });
+    if std::process::id() != owner {
+        // Dropping the inherited receiver would release the queued chunk.
+        let skipped_drop = Arc::strong_count(&probe) == 2;
+        ruby.module_process()
+            .funcall::<_, _, Value>("exit!", (interrupted && skipped_drop,))?;
+    } else {
+        let success: bool = ruby.eval("Process.wait2($upload_child).last.success?")?;
+        assert!(success, "child must preserve the upload and Ruby interrupt");
+        assert!(interrupted, "owner must receive the Ruby interrupt");
+        assert_eq!(Arc::strong_count(&probe), 1, "owner must drop the receiver");
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
 pub(crate) fn check_fork_at_response_return(ruby: &Ruby) -> Result<(), magnus::Error> {
     use magnus::{exception::ExceptionClass, prelude::*};
 
-    fn signal_caller() {
-        #[allow(unsafe_code)]
-        // SAFETY: SIGUSR1 has a Ruby-installed handler. POSIX raise targets the
-        // calling thread synchronously; no Ruby API or Ruby value is used here.
-        let status = unsafe { libc::raise(libc::SIGUSR1) };
-        assert_eq!(status, 0);
-    }
+    use crate::gvl::tests::signal_caller;
 
     let fork_error: ExceptionClass = ruby.eval("Wreq::ForkError")?;
     let owner = std::process::id();

@@ -98,7 +98,8 @@ impl BodySender {
             _ => return Err(closed_body_sender_error(ruby)),
         };
 
-        rt::block_on(ruby, tx.send(data.to_bytes()))?
+        let bytes = data.to_bytes();
+        rt::block_on(ruby, async move { tx.send(bytes).await })?
             .map_err(|err| body_sender_send_error(ruby, err))
     }
 
