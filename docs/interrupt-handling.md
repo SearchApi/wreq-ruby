@@ -97,8 +97,10 @@ completes, the wait returns `Some(output)`, including any native error.
 See [the cancellation flag and UBF](../src/gvl.rs).
 
 `RuntimeHandle::block_on_with` resolves the runtime with the GVL held, then
-builds and polls the future without it. If Ruby returns control to the caller
-after reacquiring the GVL, this method maps `None` to `Wreq::InterruptError`.
+builds and polls the future without it. If cancellation was already signaled,
+it skips setup, including request serialization. Cancellation during synchronous
+setup does not preempt that work, but prevents the first poll. If Ruby returns
+control after reacquiring the GVL, this method maps `None` to `Wreq::InterruptError`.
 It passes a completed future's output back to the caller, which maps any native
 error with the GVL held. Both `RuntimeHandle::block_on` and the default-runtime
 helper `rt::block_on` delegate to this path. See [the runtime entry points](../src/rt.rs)

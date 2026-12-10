@@ -52,29 +52,35 @@ impl CancelFlag {
         self.notify.notify_one();
     }
 
-    /// Poll `future` to completion while observing Ruby thread interruption.
+    /// Build the future unless already cancelled, then poll it while observing cancellation.
     ///
     /// Checks the atomic flag and polls `future` before registering a `Notify`
     /// waiter, avoiding `Notify` mutex locking and `Waker` cloning whenever
     /// `future` completes on its first poll (such as already-buffered response
     /// frames or non-full body channels).
-    pub async fn run<F: Future>(&self, future: F) -> Option<F::Output> {
-        let mut future = pin!(future);
-        let mut notified = pin!(self.notify.notified());
+    pub fn run<F: Future>(
+        &self,
+        make_future: impl FnOnce() -> F,
+    ) -> impl Future<Output = Option<F::Output>> {
+        let future = (!self.cancelled.load(Ordering::Acquire)).then(make_future);
+        async move {
+            let mut future = pin!(future?);
+            let mut notified = pin!(self.notify.notified());
 
-        poll_fn(|cx| {
-            if self.cancelled.load(Ordering::Acquire) {
-                return Poll::Ready(None);
-            }
-            if let Poll::Ready(output) = future.as_mut().poll(cx) {
-                return Poll::Ready(Some(output));
-            }
-            if notified.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(None);
-            }
-            Poll::Pending
-        })
-        .await
+            poll_fn(|cx| {
+                if self.cancelled.load(Ordering::Acquire) {
+                    return Poll::Ready(None);
+                }
+                if let Poll::Ready(output) = future.as_mut().poll(cx) {
+                    return Poll::Ready(Some(output));
+                }
+                if notified.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                Poll::Pending
+            })
+            .await
+        }
     }
 }
 
@@ -208,8 +214,31 @@ pub(crate) mod tests {
     use magnus::{Error, Ruby, Thread, Value, exception::ExceptionClass, prelude::*};
     use rb_sys::rb_thread_call_without_gvl2;
 
-    use super::{Args, call_without_gvl, nogvl, nogvl_cancellable};
+    use super::{Args, CancelFlag, call_without_gvl, nogvl, nogvl_cancellable};
     use crate::{arch::ProcessLocal, client::resp::Response, rt::RuntimeHandle};
+
+    #[test]
+    fn cancellation_before_or_during_setup_skips_unstarted_work() {
+        use futures_util::FutureExt;
+
+        for cancel_before in [true, false] {
+            let flag = CancelFlag::new();
+            if cancel_before {
+                flag.cancel();
+            }
+            let mut built = false;
+            let mut polled = false;
+            let work = flag.run(|| {
+                built = true;
+                flag.cancel();
+                async { polled = true }
+            });
+
+            assert_eq!(work.now_or_never(), Some(None));
+            assert_eq!(built, !cancel_before);
+            assert!(!polled);
+        }
+    }
 
     fn run<R>(ruby: &Ruby, cancellable: bool, func: impl FnOnce() -> R) -> Result<R, Error> {
         if cancellable {
