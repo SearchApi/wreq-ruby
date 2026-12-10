@@ -127,6 +127,9 @@ fn default_runtime(ruby: &Ruby) -> Result<&'static TokioRuntime, magnus::Error> 
 
 /// Block on a future to completion on the current process's default Tokio runtime.
 ///
+/// Move local handles into the future (e.g. `async move { tx.send(bytes).await }`)
+/// so the no-GVL process guard owns them during the wait.
+///
 /// # Errors
 ///
 /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
@@ -135,7 +138,7 @@ fn default_runtime(ruby: &Ruby) -> Result<&'static TokioRuntime, magnus::Error> 
 /// thread termination propagate through the no-GVL boundary.
 pub(crate) fn block_on<F>(ruby: &Ruby, future: F) -> Result<F::Output, magnus::Error>
 where
-    F: Future,
+    F: Future + 'static,
 {
     RuntimeHandle::Default.block_on(ruby, future)
 }
