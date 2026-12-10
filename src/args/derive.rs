@@ -91,9 +91,9 @@
 //! - `defer` runs conversion after option validation. Converting `headers` may
 //!   invoke Ruby's `to_a`, so a redirect error must be reported first.
 //!   Use `defer(first)` or `defer(last)` when a field must precede or follow
-//!   the other deferred fields. Client CA paths go first so an invalid path
-//!   fails before header coercion. The request proxy goes last so invalid JSON
-//!   fails before the proxy's `to_str`.
+//!   the other deferred fields. Client converts CA paths before headers.
+//!   It reads the certificate files during `Client::build`, after parsing succeeds.
+//!   Request converts JSON before calling the proxy's `to_str`.
 //! - `consume` runs an ownership-taking conversion last. Converting a
 //!   `BodySender` takes its receiver once. Ruby can still push data or close
 //!   the sender. Use only one of `defer` and `consume` on a field.
