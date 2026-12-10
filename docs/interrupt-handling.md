@@ -102,6 +102,11 @@ decoding. If another thread calls `Thread#raise` or `Thread#kill` during that
 step, the decoder finishes before Ruby delivers the interrupt. The buffered
 bytes remain available to subsequent reads.
 
+`Response#close` reserves an unread stream before releasing the GVL. If Ruby
+interrupts before the drop callback starts, the owner restores that stream
+unless another call has closed it. An interrupt on return does not undo a
+completed close. Both paths propagate the original Ruby interrupt.
+
 These forms are forbidden for wreq-owned cancellation:
 
 ```rust

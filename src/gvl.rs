@@ -200,10 +200,11 @@ mod tests {
         time::Duration,
     };
 
-    use magnus::{Error, Ruby, Value, prelude::*};
+    use magnus::{Error, Ruby, Thread, Value, exception::ExceptionClass, prelude::*};
     use rb_sys::rb_thread_call_without_gvl2;
 
     use super::{Args, call_without_gvl, nogvl, nogvl_cancellable};
+    use crate::{client::resp::Response, rt::RuntimeHandle};
 
     fn run<R>(ruby: &Ruby, cancellable: bool, func: impl FnOnce() -> R) -> Result<R, Error> {
         if cancellable {
@@ -242,23 +243,31 @@ mod tests {
         Return,
     }
 
-    fn check_interrupt(ruby: &Ruby, cancellable: bool, at: InterruptAt) -> Result<(), Error> {
+    // Queue a Ruby interrupt while the main thread is in a specific native callback.
+    fn interrupt_during_wait(ruby: &Ruby) -> (Thread, impl FnOnce() + Send + 'static) {
         const TIMEOUT: Duration = Duration::from_secs(10);
         let (started, wait_for_start) = mpsc::channel();
         let (queued, wait_for_interrupt) = mpsc::channel();
         let interrupter = ruby.thread_create_from_fn(move |ruby| {
-            nogvl(ruby, || wait_for_start.recv_timeout(TIMEOUT))?.expect("callback started");
-            let raised = ruby
-                .thread_main()
-                .funcall::<_, _, Value>("raise", ("interrupt native work",));
+            nogvl(ruby, || wait_for_start.recv_timeout(TIMEOUT))?
+                .map_err(|err| Error::new(ruby.exception_runtime_error(), err.to_string()))?;
+            let raised = ruby.thread_main().funcall::<_, _, Value>(
+                "raise",
+                (ruby.exception_interrupt(), "interrupt native work"),
+            );
             let _ = queued.send(());
             raised
         });
 
-        let wait = || {
+        let wait = move || {
             let _ = started.send(());
             let _ = wait_for_interrupt.recv_timeout(TIMEOUT);
         };
+        (interrupter, wait)
+    }
+
+    fn check_interrupt(ruby: &Ruby, cancellable: bool, at: InterruptAt) -> Result<(), Error> {
+        let (interrupter, wait) = interrupt_during_wait(ruby);
         let ran = Arc::new(AtomicBool::new(false));
         let capture = ran.clone();
         let work = move || {
@@ -285,13 +294,63 @@ mod tests {
         Ok(())
     }
 
+    fn check_interrupted_close(ruby: &Ruby, at: InterruptAt) -> Result<(), Error> {
+        // Dropping this unread stream runs the handshake inside the close callback.
+        struct OnDrop<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for OnDrop<F> {
+            fn drop(&mut self) {
+                if let Some(run) = self.0.take() {
+                    run();
+                }
+            }
+        }
+
+        let (interrupter, wait) = interrupt_during_wait(ruby);
+        let body = match at {
+            InterruptAt::Entry => {
+                queue_for_next_call(ruby, wait)?;
+                wreq::Body::from("ok")
+            }
+            InterruptAt::Return => {
+                let on_drop = OnDrop(Some(wait));
+                wreq::Body::wrap_stream(futures_util::stream::once(async move {
+                    drop(on_drop);
+                    Ok::<_, std::io::Error>("ok")
+                }))
+            }
+        };
+        let response =
+            Response::from_stream(http::Response::new(body).into(), RuntimeHandle::Default);
+        let err = Response::close(ruby, &response).unwrap_err();
+        let _: Value = interrupter.funcall("value", ())?;
+        assert!(err.is_kind_of(ruby.exception_interrupt()));
+        assert_eq!(err.to_string(), "interrupt native work");
+        match at {
+            InterruptAt::Entry => assert_eq!(Response::bytes(ruby, &response)?, "ok"),
+            InterruptAt::Return => {
+                let unavailable: ExceptionClass = ruby.eval("Wreq::MemoryError")?;
+                assert!(
+                    Response::bytes(ruby, &response)
+                        .unwrap_err()
+                        .is_kind_of(unavailable)
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
-    fn interrupted_no_gvl_calls_drop_native_values() {
+    fn ruby_events_at_native_boundaries() {
         Ruby::init(|ruby| {
+            crate::init(ruby)?;
             for cancellable in [false, true] {
                 check_interrupt(ruby, cancellable, InterruptAt::Entry)?;
                 check_interrupt(ruby, cancellable, InterruptAt::Return)?;
             }
+            check_interrupted_close(ruby, InterruptAt::Entry)?;
+            check_interrupted_close(ruby, InterruptAt::Return)?;
+            #[cfg(unix)]
+            crate::client::req::check_fork_at_response_return(ruby).unwrap();
             Ok(())
         })
         .unwrap();

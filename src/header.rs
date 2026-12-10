@@ -316,9 +316,8 @@ mod helper {
         // Hash#to_a captures the entries before value coercion can mutate the source.
         let pairs: RArray = source.funcall_public("to_a", ())?;
         let from_hash = RHash::from_value(source).is_some();
-        // Empty arrays and repeated names can make the pair count an overestimate.
-        let mut headers =
-            Headers::from(HeaderMap::try_with_capacity(pairs.len()).unwrap_or_default());
+        // Grow on append: empty arrays add no entries and repeated names share a slot.
+        let mut headers = Headers::default();
         for pair in pairs {
             let pair = RArray::try_convert(pair)
                 .map_err(|_| header_type_error(&ruby, "Expected each header entry to be a pair"))?;

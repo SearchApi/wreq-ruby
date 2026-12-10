@@ -1,7 +1,7 @@
 use std::{borrow::Cow, net::IpAddr, path::PathBuf};
 
 use magnus::{
-    Error, Integer, RString, Ruby, Symbol, TryConvert, TypedData, Value,
+    Error, Integer, RBignum, RString, Ruby, Symbol, TryConvert, TypedData, Value,
     typed_data::Obj,
     value::{Qfalse, Qtrue},
 };
@@ -52,6 +52,41 @@ pub(super) fn text(
     Err(type_error(ruby, expected))
 }
 
+fn integer_error(ruby: &Ruby, err: Error) -> Error {
+    if err.is_kind_of(ruby.exception_range_error()) {
+        argument_error(ruby, err.to_string())
+    } else {
+        err
+    }
+}
+
+#[inline]
+fn scalar_text(
+    ruby: &Ruby,
+    value: Value,
+    expected: &'static str,
+) -> Result<Cow<'static, str>, Error> {
+    text(ruby, value, expected).map_err(|text_error| {
+        // The old scalar reader converted Bignums to i64 before rejecting their type; keys did not.
+        if let Some(big) = RBignum::from_value(value)
+            && let Err(err) = big.to_i64()
+        {
+            integer_error(ruby, err)
+        } else {
+            text_error
+        }
+    })
+}
+
+#[cold]
+fn scalar_type_error(ruby: &Ruby, value: Value, expected: &'static str) -> Error {
+    // A malformed String or Symbol fails to decode before the scalar type mismatch.
+    match scalar_text(ruby, value, expected) {
+        Ok(_) => type_error(ruby, expected),
+        Err(err) => err,
+    }
+}
+
 impl FromRubyArg for bool {
     #[inline]
     fn from_ruby_arg(ruby: &Ruby, value: Value) -> Result<Self, Error> {
@@ -60,7 +95,7 @@ impl FromRubyArg for bool {
         } else if Qfalse::from_value(value).is_some() {
             Ok(false)
         } else {
-            Err(type_error(ruby, "expected a boolean"))
+            Err(scalar_type_error(ruby, value, "expected a boolean"))
         }
     }
 }
@@ -72,15 +107,9 @@ macro_rules! impl_from_ruby_uint {
                 #[inline]
                 fn from_ruby_arg(ruby: &Ruby, value: Value) -> Result<Self, Error> {
                     let Some(int) = Integer::from_value(value) else {
-                        return Err(type_error(ruby, "expected an Integer"));
+                        return Err(scalar_type_error(ruby, value, "expected an Integer"));
                     };
-                    int.$method().map_err(|err| {
-                        if err.is_kind_of(ruby.exception_range_error()) {
-                            argument_error(ruby, err.to_string())
-                        } else {
-                            err
-                        }
-                    })
+                    int.$method().map_err(|err| integer_error(ruby, err))
                 }
             }
         )+
@@ -96,14 +125,14 @@ impl_from_ruby_uint!(
 impl FromRubyArg for String {
     #[inline]
     fn from_ruby_arg(ruby: &Ruby, value: Value) -> Result<Self, Error> {
-        text(ruby, value, "expected a String or Symbol").map(Cow::into_owned)
+        scalar_text(ruby, value, "expected a String or Symbol").map(Cow::into_owned)
     }
 }
 
 impl FromRubyArg for IpAddr {
     #[inline]
     fn from_ruby_arg(ruby: &Ruby, value: Value) -> Result<Self, Error> {
-        let text = text(ruby, value, "expected a String or Symbol")?;
+        let text = scalar_text(ruby, value, "expected a String or Symbol")?;
         text.parse::<IpAddr>()
             .map_err(|err| argument_error(ruby, err.to_string()))
     }

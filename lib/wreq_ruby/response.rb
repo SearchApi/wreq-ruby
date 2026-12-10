@@ -200,6 +200,8 @@ unless defined?(Wreq)
 
       # Discard an unread or buffered response body. Repeated calls are safe.
       # Status, headers, and other response metadata remain available.
+      # If Ruby interrupts before the unread stream starts closing, the body
+      # remains readable unless another caller has closed it.
       #
       # @return [void]
       # @raise [Wreq::ForkError] if the response belongs to the parent process

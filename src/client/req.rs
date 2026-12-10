@@ -2,6 +2,7 @@ use std::{net::IpAddr, time::Duration};
 
 use derive_deftly::Deftly;
 use educe::Educe;
+use futures_util::TryFutureExt;
 use http::header;
 use magnus::{RHash, RString, Ruby, TryConvert, Value, scan_args::scan_args, typed_data::Obj};
 use wreq::Proxy;
@@ -331,9 +332,58 @@ where
             RuntimeHandle::Default,
         ),
     };
-    let response = runtime
-        .block_on_with(ruby, move || make_future(client))?
-        .map_err(|err| wreq_error(ruby, err))?;
+    // Ruby can fork while reacquiring the GVL, even before exposing the response.
+    runtime
+        .block_on_with(ruby, || {
+            make_future(client).map_ok(|response| Response::from_stream(response, runtime.clone()))
+        })?
+        .map_err(|err| wreq_error(ruby, err))
+}
 
-    Ok(Response::from_stream(response, runtime))
+#[cfg(all(test, unix))]
+pub(crate) fn check_fork_at_response_return(ruby: &Ruby) -> Result<(), magnus::Error> {
+    use magnus::{exception::ExceptionClass, prelude::*};
+
+    fn signal_caller() {
+        #[allow(unsafe_code)]
+        // SAFETY: SIGUSR1 has a Ruby-installed handler. POSIX raise targets the
+        // calling thread synchronously; no Ruby API or Ruby value is used here.
+        let status = unsafe { libc::raise(libc::SIGUSR1) };
+        assert_eq!(status, 0);
+    }
+
+    let fork_error: ExceptionClass = ruby.eval("Wreq::ForkError")?;
+    let owner = std::process::id();
+    ruby.eval::<Value>("Signal.trap(:USR1) { $response_child = fork }")?;
+    for read_body in [false, true] {
+        // Signal during the final poll, not while awaiting network readiness:
+        // Ruby will run the trap after the callback has produced its output.
+        let result = if read_body {
+            let body = wreq::Body::wrap_stream(futures_util::stream::once(async move {
+                signal_caller();
+                Ok::<_, std::io::Error>("ok")
+            }));
+            let response =
+                Response::from_stream(http::Response::new(body).into(), RuntimeHandle::Default);
+            Response::bytes(ruby, &response).map(|bytes| bytes == "ok")
+        } else {
+            send_on_runtime(ruby, None, |_| async move {
+                signal_caller();
+                Ok(http::Response::new("ok").into())
+            })
+            .and_then(|response| Response::code(ruby, &response))
+            .map(|code| code == 200)
+        };
+        if std::process::id() != owner {
+            // Do not unwind into the inherited Rust test harness in the child.
+            let rejected = result.is_err_and(|err| err.is_kind_of(fork_error));
+            ruby.module_process()
+                .funcall::<_, _, Value>("exit!", (rejected,))?;
+            return Ok(());
+        }
+        assert!(result?);
+        let status: i32 = ruby.eval("Process.wait2($response_child).last.to_i")?;
+        assert_eq!(status, 0, "fork at body read: {read_body}");
+    }
+    Ok(())
 }

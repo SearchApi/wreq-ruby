@@ -1563,6 +1563,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "indexmap",
+ "libc",
  "magnus",
  "mime",
  "rb-sys",

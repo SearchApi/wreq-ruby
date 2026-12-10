@@ -70,6 +70,14 @@ class HeadersTest < Minitest::Test
     assert_empty Wreq::Headers.new(source)
   end
 
+  def test_initialize_validates_empty_entries_between_repeated_names
+    pairs = [["X-Repeat", "first"], [:x_repeat, []], ["x-repeat", "last"]]
+    assert_equal ["first", "last"], Wreq::Headers.new(pairs).get_all(:x_repeat)
+
+    pairs[1] = ["Bad\nName", []]
+    assert_raises(Wreq::BuilderError) { Wreq::Headers.new(pairs) }
+  end
+
   def test_initialize_rejects_too_many_distinct_headers
     source = 32_769.times.to_h { |i| ["X-#{i}", "value"] }
 

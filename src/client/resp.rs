@@ -37,7 +37,7 @@ struct ResponseInner {
 /// than eagerly extracted when the response is constructed.
 struct ResponseState {
     /// Underlying native response retaining metadata (and the live body while
-    /// `body` is [`BodyState::Stream`]). Only absent inside `detach_body`
+    /// `body` is [`BodyState::Stream`]). Only absent inside `swap_body`
     /// while the GVL and the mutable state borrow are held.
     response: Option<wreq::Response>,
     /// Captured before draining or detaching the live body so `content_length`
@@ -52,6 +52,8 @@ enum BodyState {
     Stream,
     /// Fully read body bytes retained for repeated `bytes`/`text`/`json` calls.
     Buffered(Bytes),
+    /// Reserved by `close` until Ruby has checked for entry and return interrupts.
+    Closing,
     /// Body was detached for streaming, closed, or interrupted while reading.
     Consumed,
 }
@@ -72,17 +74,23 @@ impl ResponseState {
         }
     }
 
-    /// Leave metadata in place before releasing the GVL. Ruby can deliver a
-    /// pending interrupt before the native wait returns to its caller.
+    /// Preserve metadata and the original length when detaching or restoring a stream.
+    fn swap_body(&mut self, body: &mut wreq::Body) -> Option<()> {
+        let response = self.response.take()?;
+        self.content_length
+            .get_or_insert_with(|| response.content_length());
+        let mut response = HttpResponse::from(response);
+        std::mem::swap(response.body_mut(), body);
+        self.response = Some(wreq::Response::from(response));
+        Some(())
+    }
+
     fn detach_body(&mut self) -> Option<wreq::Body> {
         if !matches!(self.body, BodyState::Stream) {
             return None;
         }
-        let response = self.response.take()?;
-        self.content_length = Some(response.content_length());
-        let mut response = HttpResponse::from(response);
-        let body = std::mem::take(response.body_mut());
-        self.response = Some(wreq::Response::from(response));
+        let mut body = wreq::Body::default();
+        self.swap_body(&mut body)?;
         self.body = BodyState::Consumed;
         Some(body)
     }
@@ -126,8 +134,8 @@ impl Response {
     ///
     /// # Errors
     ///
-    /// Returns `Wreq::MemoryError` for an unavailable body, or propagates
-    /// cancellation and transport errors without discarding metadata.
+    /// Returns `Wreq::MemoryError` for an unavailable body, `Wreq::ForkError` if
+    /// a trap forked during the wait, or the cancellation or transport error.
     fn collect_bytes(&self, ruby: &Ruby, inner: &ResponseInner) -> Result<Bytes, Error> {
         let body = {
             let mut state = Self::borrow_state_mut(ruby, inner)?;
@@ -147,7 +155,8 @@ impl Response {
                 })?
                 .map_err(|err| wreq_error(ruby, err))?
         };
-        Self::borrow_state_mut(ruby, inner)?.body = BodyState::Buffered(bytes.clone());
+        // A Ruby trap can fork after collection but before the native wait returns.
+        Self::borrow_state_mut(ruby, self.0.get(ruby)?)?.body = BodyState::Buffered(bytes.clone());
         Ok(bytes)
     }
 
@@ -158,6 +167,31 @@ impl Response {
         Self::borrow_state_mut(ruby, inner)?
             .detach_body()
             .ok_or_else(|| memory_error(ruby))
+    }
+
+    /// Only an unstarted close may restore the stream, and only if no other close won.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Wreq::ForkError` in a child or `Wreq::MemoryError` if the
+    /// response state cannot be accessed to finish the close.
+    fn finish_close(
+        &self,
+        ruby: &Ruby,
+        pending: Option<ProcessLocal<wreq::Body>>,
+    ) -> Result<(), Error> {
+        let mut state = Self::borrow_state_mut(ruby, self.0.get(ruby)?)?;
+        if matches!(state.body, BodyState::Closing) {
+            if let Some(mut body) = pending {
+                state
+                    .swap_body(body.get_mut(ruby)?)
+                    .ok_or_else(|| memory_error(ruby))?;
+                state.body = BodyState::Stream;
+            } else {
+                state.body = BodyState::Consumed;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -400,24 +434,21 @@ impl Response {
     /// # Errors
     ///
     /// Returns `Wreq::ForkError` before touching a response inherited from the
-    /// parent process.
+    /// parent process. Propagates Ruby interrupts; an interrupt before the
+    /// drop callback starts leaves the stream readable unless another close won.
     pub fn close(ruby: &Ruby, rb_self: &Self) -> Result<(), Error> {
-        let inner = rb_self.0.get(ruby)?;
-        let body = {
-            let mut state = Self::borrow_state_mut(ruby, inner)?;
-            match state.body {
-                BodyState::Stream => state.detach_body(),
-                BodyState::Buffered(_) => {
-                    state.body = BodyState::Consumed;
-                    None
-                }
-                BodyState::Consumed => None,
-            }
+        let mut pending = {
+            let mut state = Self::borrow_state_mut(ruby, rb_self.0.get(ruby)?)?;
+            let Some(body) = state.detach_body() else {
+                state.body = BodyState::Consumed;
+                return Ok(());
+            };
+            state.body = BodyState::Closing;
+            Some(ProcessLocal::new(body))
         };
-        if let Some(body) = body {
-            gvl::nogvl(ruby, move || drop(body))?;
-        }
-        Ok(())
+        let result = gvl::nogvl(ruby, || drop(pending.take()));
+        // Finish under the GVL even on error, without replacing a Ruby interrupt.
+        result.and(rb_self.finish_close(ruby, pending))
     }
 }
 

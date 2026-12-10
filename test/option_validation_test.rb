@@ -92,9 +92,10 @@ class OptionValidationTest < Minitest::Test
   end
 
   def test_non_string_or_symbol_option_key_raises_type_error
-    error = assert_raises(TypeError) { Wreq::Client.new({1 => true}) }
-
-    assert_includes error.message, "option keys"
+    [1, 2**100].each do |key|
+      error = assert_raises(TypeError) { Wreq::Client.new({key => true}) }
+      assert_includes error.message, "option keys"
+    end
   end
 
   def test_hash_subclass_cannot_hide_unknown_options
@@ -217,6 +218,23 @@ class OptionValidationTest < Minitest::Test
     end
 
     assert_includes error.message, ":timeout"
+  end
+
+  def test_wrong_scalar_types_distinguish_integer_overflow_from_type_mismatch
+    {referer: 2**100, local_address: -(2**100), ca_pem: 2**63}.each do |option, value|
+      error = assert_raises(ArgumentError) { Wreq::Client.new(**{option => value}) }
+      assert_includes error.message, "invalid value for :#{option}:"
+    end
+
+    error = assert_raises(TypeError) { Wreq::Client.new(referer: 2**62) }
+    assert_includes error.message, "invalid value for :referer:"
+  end
+
+  def test_invalid_text_encoding_precedes_boolean_and_integer_type_mismatches
+    {referer: "\xFF", timeout: "\xFF".b.to_sym}.each do |option, value|
+      error = assert_raises(EncodingError) { Wreq::Client.new(**{option => value}) }
+      assert_includes error.message, "invalid value for :#{option}:"
+    end
   end
 
   def test_invalid_request_value_names_the_option_before_network_io

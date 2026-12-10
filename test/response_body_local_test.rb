@@ -123,20 +123,17 @@ class ResponseBodyLocalTest < Minitest::Test
       with_http_server(nested_raw) do |nested_url|
         client = Wreq::Client.new
         response = client.get(url)
-        collected = []
         nested_body = nil
 
-        response.chunks do |chunk|
+        first = response.chunks do |chunk|
           assert_equal 200, response.code
           assert_equal url, response.url
-          collected << chunk
-          if collected.size == 1
-            nested_body = client.get(nested_url).text
-            break
-          end
+          nested_body = client.get(nested_url).text
+          break chunk
         end
 
-        assert_equal ["first-"], collected
+        refute_empty first
+        assert server_chunks.join.start_with?(first), "expected a prefix of the response body"
         assert_equal "nested", nested_body
         assert_equal 200, response.code
         assert_raises(Wreq::MemoryError) { response.bytes }

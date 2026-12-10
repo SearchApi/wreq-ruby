@@ -43,6 +43,11 @@ headers, socket addresses, TLS information, and body methods. Values copied out
 before the fork, such as a `Wreq::StatusCode` or `Wreq::TlsInfo`, are separate
 objects and do not retain access to the response.
 
+A response records its owner before the native request returns to Ruby.
+When a body read finishes, ownership is checked again before caching or
+returning the bytes: a Ruby signal handler can fork while the GVL is being
+reacquired.
+
 If a `Response#chunks` block calls `fork`, the parent can keep reading. A child
 that returns from the block and resumes iteration raises `Wreq::ForkError`,
 even after the final chunk. If the child leaves the block with `break` or an
