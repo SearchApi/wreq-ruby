@@ -162,7 +162,7 @@ struct Builder {
 
     // ========= Network options =========
     /// The proxy to use for the request.
-    #[deftly(arg(defer))]
+    #[deftly(arg(defer(last)))]
     proxy: Option<Proxy>,
     /// Bind to a local IP Address.
     local_address: Option<IpAddr>,

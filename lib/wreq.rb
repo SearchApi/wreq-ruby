@@ -28,6 +28,14 @@ unless defined?(Wreq)
   # option. An explicit `json: nil` sends JSON null and conflicts with a
   # non-nil `body` or `form`.
   #
+  # Module request methods accept only the options documented for each
+  # method. Unknown, ambiguous, ineffective, and unavailable platform options
+  # raise ArgumentError. Known values retain the error class from their Ruby
+  # or native conversion, such as TypeError or Wreq::BuilderError. Validation
+  # finishes before network I/O. A missing element in `basic_auth` raises
+  # ArgumentError. Errors in `basic_auth`, `query`, and `form` identify the
+  # failing index or key when available, e.g. `:basic_auth[1]` or `:query.page`.
+  #
   # Loading wreq-ruby before `fork` is supported. The parent must not send a
   # request or perform another operation that starts the runtime before workers
   # are forked. Create clients and begin HTTP work inside each worker so it gets
@@ -57,14 +65,6 @@ unless defined?(Wreq)
     # Current wreq gem version.
     # @return [String]
     VERSION = nil
-
-    # Module request methods accept only the options documented for each
-    # method. Unknown, ambiguous, ineffective, and unavailable platform options
-    # raise ArgumentError. Known values retain the error class from their Ruby
-    # or native conversion, such as TypeError or Wreq::BuilderError. Validation
-    # finishes before network I/O. A missing element in `basic_auth` raises
-    # ArgumentError. Errors in `basic_auth`, `query`, and `form` identify the
-    # failing index or key when available, e.g. `:basic_auth[1]` or `:query.page`.
 
     # Send an HTTP request.
     #

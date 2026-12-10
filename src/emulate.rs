@@ -11,9 +11,11 @@ use crate::args::{self, derive_deftly_template_RubyArgs};
 #[derive_deftly(RubyArgs)]
 struct Builder {
     /// The browser profile to emulate.
+    #[deftly(arg(defer))]
     profile: Option<Obj<Profile>>,
 
     /// The operating-system profile to emulate.
+    #[deftly(arg(defer))]
     platform: Option<Obj<Platform>>,
 
     /// Whether HTTP/2 settings are emulated.

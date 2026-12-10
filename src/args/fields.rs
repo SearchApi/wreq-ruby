@@ -10,23 +10,33 @@ use super::{FromRubyArg, value};
 use crate::error::{arg_value_error, argument_error};
 
 pub(crate) trait Fields {
-    fn slot(&mut self, name: &str) -> Option<&mut Option<Value>>;
+    fn slot(&mut self, name: &str) -> Option<(usize, &mut Option<Value>)>;
 
     #[inline]
-    fn scan(&mut self, ruby: &Ruby, hash: RHash) -> Result<(), Error> {
+    fn scan<'a>(
+        &mut self,
+        ruby: &Ruby,
+        hash: RHash,
+        order: &'a mut [usize],
+    ) -> Result<&'a [usize], Error> {
         let mut unknown = IndexSet::new();
+        let mut count = 0;
         hash.foreach(|key: Value, value: Value| {
             let name = value::text(ruby, key, "option keys must be Symbols or Strings")?;
-            if let Some(slot) = self.slot(&name) {
+            if let Some((index, slot)) = self.slot(&name) {
                 if slot.replace(value).is_some() {
                     return Err(argument_error(ruby, format!("duplicate option: :{name}")));
                 }
+                // The caller reserves one entry per field. Each slot is recorded only once.
+                order[count] = index;
+                count += 1;
             } else {
                 unknown.insert(name);
             }
             Ok(ForEach::Continue)
         })?;
-        check_unknown_options(ruby, &unknown)
+        check_unknown_options(ruby, &unknown)?;
+        Ok(&order[..count])
     }
 }
 

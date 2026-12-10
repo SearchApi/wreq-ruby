@@ -90,6 +90,10 @@
 //!   as `max_redirects`. Both fields must be converted in the ordinary phase.
 //! - `defer` runs conversion after option validation. Converting `headers` may
 //!   invoke Ruby's `to_a`, so a redirect error must be reported first.
+//!   Use `defer(first)` or `defer(last)` when a field must precede or follow
+//!   the other deferred fields. Client converts CA paths before headers.
+//!   It reads the certificate files during `Client::build`, after parsing succeeds.
+//!   Request converts JSON before calling the proxy's `to_str`.
 //! - `consume` runs an ownership-taking conversion last. Converting a
 //!   `BodySender` takes its receiver once. Ruby can still push data or close
 //!   the sender. Use only one of `defer` and `consume` on a field.
@@ -104,11 +108,14 @@
 //!
 //! 1. Scan keys, check platform support, then run `before_values`. Request checks
 //!    mutually exclusive body formats and authentication options here.
-//! 2. Convert ordinary fields, run `after_values`, then check `requires_enabled`.
+//! 2. Convert ordinary fields in Ruby Hash insertion order, run `after_values`,
+//!    then check `requires_enabled`. When two ordinary values are invalid, the
+//!    caller sees the error for the one they supplied first.
 //!    Client checks HTTP, proxy and CA conflicts here so a bad scalar value
 //!    such as `timeout: "slow"` is reported first.
-//! 3. Convert `defer` fields, then `consume` fields. Each phase follows declaration
-//!    order. Construct the typed struct after validation so the checks themselves
+//! 3. Convert `defer(first)`, `defer`, `defer(last)`, then `consume` fields.
+//!    Fields in the same group follow declaration order.
+//!    Construct the typed struct after validation so the checks themselves
 //!    cannot count as reads of fields that still need a native setter.
 //!
 //! When changing these phases, exercise competing errors and sender ownership.
@@ -125,9 +132,9 @@ derive_deftly::define_derive_deftly! {
 
     impl $crate::args::fields::Fields for $< $tname Raw > {
         #[inline]
-        fn slot(&mut self, name: &str) -> Option<&mut Option<magnus::Value>> {
+        fn slot(&mut self, name: &str) -> Option<(usize, &mut Option<magnus::Value>)> {
             match name {
-                $( stringify!($fname) => Some(&mut self.$fname), )
+                $( stringify!($fname) => Some(($findex, &mut self.$fname)), )
                 _ => None,
             }
         }
@@ -151,8 +158,11 @@ derive_deftly::define_derive_deftly! {
 
     ${define PARSED $< parsed_ $fname >}
     ${define REQUIRED_FLAG $< ${fmeta(arg(requires_enabled)) as ident} >}
+    ${defcond ORDINARY not(any(fmeta(arg(defer)), fmeta(arg(consume))))}
+    ${defcond FIRST fmeta(arg(defer(first)))}
+    ${defcond LAST fmeta(arg(defer(last)))}
     ${define CONVERT {
-        let $PARSED: $ftype = if let Some((name, value)) = raw.$fname().into_parts() {
+        if let Some((name, value)) = raw.$fname().into_parts() {
             Some(${if fmeta(arg(serde)) {
                 ::serde_magnus::options::deserialize_option(ruby, name, value)?
             } else {
@@ -160,7 +170,7 @@ derive_deftly::define_derive_deftly! {
             }})
         } else {
             None
-        };
+        }
     }}
 
     impl $ttype {
@@ -194,7 +204,8 @@ derive_deftly::define_derive_deftly! {
             }
 
             let mut raw = $< $tname Raw >::default();
-            raw.scan(ruby, hash)?;
+            let mut order = [0; [$( stringify!($fname), )].len()];
+            let supplied = raw.scan(ruby, hash, &mut order)?;
             $(
                 ${when fmeta(arg(supported))}
                 raw.$fname().check_supported(ruby, ${fmeta(arg(supported)) as path})?;
@@ -202,7 +213,13 @@ derive_deftly::define_derive_deftly! {
             before_values(&raw)?;
 
             // Validate locals so only the application step reads the finished builder's fields.
-            ${for fields { ${when not(any(fmeta(arg(defer)), fmeta(arg(consume))))} $CONVERT }}
+            ${for fields { ${when ORDINARY} let mut $PARSED: $ftype = None; }}
+            for &index in supplied {
+                match index {
+                    ${for fields { ${when ORDINARY} $findex => { $PARSED = $CONVERT; } }}
+                    _ => {}
+                }
+            }
             after_values(&raw)?;
             $(
                 ${when fmeta(arg(requires_enabled))}
@@ -216,8 +233,12 @@ derive_deftly::define_derive_deftly! {
                     ));
                 }
             )
-            ${for fields { ${when fmeta(arg(defer))} $CONVERT }}
-            ${for fields { ${when fmeta(arg(consume))} $CONVERT }}
+            // Each deferred or consuming field must be assigned exactly once.
+            ${for fields { ${when not(ORDINARY)} let $PARSED: $ftype; }}
+            ${for fields { ${when FIRST} $PARSED = $CONVERT; }}
+            ${for fields { ${when all(fmeta(arg(defer)), not(any(FIRST, LAST)))} $PARSED = $CONVERT; }}
+            ${for fields { ${when LAST} $PARSED = $CONVERT; }}
+            ${for fields { ${when fmeta(arg(consume))} $PARSED = $CONVERT; }}
             Ok(Self { $( $fname: $PARSED, ) })
         }
     }

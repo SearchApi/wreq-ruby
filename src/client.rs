@@ -104,12 +104,12 @@ struct Builder {
     /// Whether to retain peer certificate data on responses.
     tls_info: Option<bool>,
     /// Path to a PEM CA bundle that replaces the default trust store.
-    #[deftly(arg(defer))]
+    #[deftly(arg(defer(first)))]
     ca_file: Option<PathBuf>,
     /// Raw PEM certificate content that replaces the default trust store.
     ca_pem: Option<String>,
     /// Path to a PEM CA bundle added to the TLS backend's default certificate paths.
-    #[deftly(arg(defer))]
+    #[deftly(arg(defer(first)))]
     additional_ca_file: Option<PathBuf>,
     /// Raw PEM certificate content added to the TLS backend's default certificate paths.
     additional_ca_pem: Option<String>,

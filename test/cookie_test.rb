@@ -199,6 +199,23 @@ class CookieTest < Minitest::Test
     assert_in_delta(-1.25, cookie.expires, 1e-9)
   end
 
+  def test_cookie_option_conversion_order
+    options = {same_site: true, expires: Float::INFINITY, max_age: 2**63, secure: "yes"}
+    [[:secure, TypeError], [:max_age, RangeError], [:expires, ArgumentError], [:same_site, TypeError]].each do |field, exception|
+      error = assert_raises(exception) { Wreq::Cookie.new("sid", "abc", **options) }
+      assert_includes error.message, ":#{field}"
+      options.delete(field)
+    end
+  end
+
+  def test_cookie_scalar_errors_follow_hash_order
+    options = {"secure" => "yes", :path => Object.new}
+    [options, options.to_a.reverse.to_h].each do |ordered|
+      error = assert_raises(TypeError) { Wreq::Cookie.new("sid", "abc", **ordered) }
+      assert_includes error.message, ":#{ordered.keys.first}"
+    end
+  end
+
   def test_expires_accepts_integer_and_fractional_timestamps
     [
       1_893_456_000,
