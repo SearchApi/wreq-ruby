@@ -4,7 +4,7 @@ description = "Ruby bindings for Wreq, HTTP client library in Rust."
 authors = ["SearchApi <support@searchapi.io>"]
 repository = "https://github.com/SearchApi/wreq-ruby"
 edition = "2024"
-version = "1.3.2"
+version = "1.3.2+5"
 rust-version = "1.100"
 
 [workspace]

@@ -24,7 +24,7 @@ use crate::{
 };
 
 const RUBY_MODULE_NAME: &str = "Wreq";
-const VERSION: &str = include_str!("../VERSION");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Send a HTTP request.
 #[inline]
@@ -84,7 +84,7 @@ pub fn patch(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
 #[magnus::init]
 fn init(ruby: &Ruby) -> Result<(), Error> {
     let gem_module = ruby.define_module(RUBY_MODULE_NAME)?;
-    gem_module.const_set("VERSION", VERSION.trim_end())?;
+    gem_module.const_set("VERSION", VERSION.replace('+', "."))?;
     error::include(ruby, &gem_module)?;
     gem_module.define_module_function("request", magnus::function!(request, -1))?;
     gem_module.define_module_function("get", magnus::function!(get, -1))?;
