@@ -17,6 +17,19 @@ use crate::{
 /// Initialize the global runtime lazily and preserve failures for Ruby.
 static RUNTIME: OnceLock<Result<TokioRuntime, io::Error>> = OnceLock::new();
 
+/// Check runtime ownership without initializing Tokio.
+///
+/// # Errors
+///
+/// Returns `Wreq::ForkError` if this process inherited an initialized runtime.
+#[cfg(unix)]
+pub(crate) fn ensure_runtime_owner(ruby: &Ruby) -> Result<(), magnus::Error> {
+    if let Some((owner_pid, current_pid)) = arch::forked_process_ids() {
+        return Err(fork_error(ruby, owner_pid, current_pid));
+    }
+    Ok(())
+}
+
 /// Block on a future to completion on the current process's global Tokio runtime.
 ///
 /// The future runs without Ruby's GVL, so it must not construct Ruby objects or
@@ -36,12 +49,9 @@ where
     // Install fork tracking at the same point as the lazy runtime. Loading the
     // extension alone must not claim the runtime for the parent process.
     #[cfg(unix)]
-    arch::initialize_fork_tracking().map_err(|err| fork_handler_error(ruby, &err))?;
-
-    // A forked child must not read or use the parent's inherited Tokio state.
-    #[cfg(unix)]
-    if let Some((owner_pid, current_pid)) = arch::forked_process_ids() {
-        return Err(fork_error(ruby, owner_pid, current_pid));
+    {
+        arch::initialize_fork_tracking().map_err(|err| fork_handler_error(ruby, &err))?;
+        ensure_runtime_owner(ruby)?;
     }
 
     let runtime = RUNTIME

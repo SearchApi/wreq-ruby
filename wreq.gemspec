@@ -9,7 +9,7 @@ Gem::Specification.new do |spec|
   # [Gem::Ext::CargoBuilder](https://github.com/rubygems/rubygems/blob/v3.5.23/lib/rubygems/ext/cargo_builder.rb)
   #
   # Cargo stores the fourth RubyGems version segment as build metadata (1.3.2+5).
-  cargo_output = `cargo metadata --no-deps --format-version 1`
+  cargo_output = IO.popen(%w[cargo metadata --no-deps --format-version 1], chdir: __dir__, &:read)
   cargo_output.force_encoding("UTF-8")
   spec.version = JSON.parse(cargo_output)
     .fetch("packages")

@@ -186,9 +186,9 @@ impl Request {
 ///
 /// # Errors
 ///
-/// Returns `Wreq::ForkError` for an inherited client, a mapped native error when
-/// building or sending the request fails, or an interruption/runtime error from
-/// [`rt::block_on`].
+/// An inherited client or runtime raises `Wreq::ForkError` before any native
+/// request build error. Otherwise returns the mapped build or send error, or
+/// an interruption/runtime error from [`rt::block_on`].
 pub fn execute_request<U, C>(
     ruby: &magnus::Ruby,
     client: &C,
@@ -324,8 +324,17 @@ where
         }
 
         builder.build()
-    })
-    .map_err(|err| wreq_error(ruby, err))?;
+    });
+
+    let request = match request {
+        Ok(request) => request,
+        Err(err) => {
+            // Failed builds skip the runtime ownership check in block_on.
+            #[cfg(unix)]
+            rt::ensure_runtime_owner(ruby)?;
+            return Err(wreq_error(ruby, err));
+        }
+    };
 
     rt::block_on(ruby, client.execute(request))?
         .map(Response::new)

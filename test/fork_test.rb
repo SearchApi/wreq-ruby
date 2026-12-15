@@ -8,6 +8,7 @@ require "timeout"
 class ForkTest < Minitest::Test
   FORK_ERROR_LABELS = %w[
     module_request
+    invalid_request
     fresh_client_request
     fresh_body_sender_push
     inherited_body_sender_push
