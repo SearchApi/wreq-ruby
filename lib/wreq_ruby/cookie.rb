@@ -176,10 +176,11 @@ unless defined?(Wreq)
       end
 
       # Adds a Cookie object or Set-Cookie string for the given URL.
-      # @param cookie [String, Wreq::Cookie] Cookie to store
+      # Exceptions outside StandardError and non-local exits from `to_str` propagate unchanged.
+      # @param cookie [String, Wreq::Cookie, #to_str] Cookie to store
       # @param url [String] URL that scopes the cookie
       # @return [void]
-      # @raise [TypeError] if cookie is neither a String nor Wreq::Cookie
+      # @raise [TypeError] if cookie is not a Wreq::Cookie and string conversion fails with a StandardError
       # @raise [Wreq::ForkError] if the jar belongs to the parent process
       def add(cookie, url)
       end
