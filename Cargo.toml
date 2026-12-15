@@ -81,5 +81,5 @@ netty = { git = "https://github.com/0x676e67/netty", rev = "921432bf5d3a7531d976
 btls = { git = "https://github.com/0x676e67/btls", rev = "bfa08724cc51908c0697129ae73951361ec1a662" }
 btls-sys = { git = "https://github.com/0x676e67/btls", rev = "bfa08724cc51908c0697129ae73951361ec1a662" }
 tokio-btls = { git = "https://github.com/0x676e67/btls", rev = "bfa08724cc51908c0697129ae73951361ec1a662" }
-wreq = { git = "https://github.com/0x676e67/wreq", rev = "7aacdf7fbfe0b79a1ed02727afcbb565309dfcc7" }
+wreq = { git = "https://github.com/0x676e67/wreq", rev = "8e0bd51d60db530a1db9c665c3ad3eae5db91189" }
 wreq-util = { path = "crates/wreq-util" }
