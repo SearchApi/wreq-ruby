@@ -5,7 +5,7 @@ require "test_helper"
 class EmulationTest < Minitest::Test
   def test_expected_browser_profiles_are_registered
     versions_by_browser = {
-      "Chrome" => 151..158,
+      "Chrome" => 151..159,
       "Edge" => [101, 122, 127, 131, *(134..158)],
       "Firefox" => [109, 117, 128, 133, 135, 136, 139, *(142..160)],
       "Opera" => 116..140
