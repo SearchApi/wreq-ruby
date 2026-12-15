@@ -66,7 +66,7 @@ impl Preset {
             return builder
                 .initial_stream_id(15)
                 .headers_priority(HeadersPriority::new(
-                    HeadersDependency::Declared(StreamId::from(13)),
+                    HeadersDependency::Declared(13_u32.into()),
                     41,
                     false,
                 ))
