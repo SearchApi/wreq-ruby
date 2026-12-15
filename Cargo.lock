@@ -91,7 +91,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex 2.0.1",
- "syn 3.0.3",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -124,7 +124,7 @@ dependencies = [
 [[package]]
 name = "btls"
 version = "0.5.6"
-source = "git+https://github.com/0x676e67/btls?rev=5ec1c113a03626a5877b34dd6d2ea8d440897a91#5ec1c113a03626a5877b34dd6d2ea8d440897a91"
+source = "git+https://github.com/0x676e67/btls?rev=bfa08724cc51908c0697129ae73951361ec1a662#bfa08724cc51908c0697129ae73951361ec1a662"
 dependencies = [
  "bitflags",
  "btls-sys",
@@ -136,7 +136,7 @@ dependencies = [
 [[package]]
 name = "btls-sys"
 version = "0.5.6"
-source = "git+https://github.com/0x676e67/btls?rev=5ec1c113a03626a5877b34dd6d2ea8d440897a91#5ec1c113a03626a5877b34dd6d2ea8d440897a91"
+source = "git+https://github.com/0x676e67/btls?rev=bfa08724cc51908c0697129ae73951361ec1a662#bfa08724cc51908c0697129ae73951361ec1a662"
 dependencies = [
  "bindgen 0.73.2",
  "cmake",
@@ -202,9 +202,9 @@ dependencies = [
 
 [[package]]
 name = "chromium-roots"
-version = "0.1.1"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "229b200495e6cf4d4b599a1884c30f5af57898604e6c0bd94a217295c0d1df69"
+checksum = "55a642974be380d5bfe5c24f6c4f4f5ea0aae6e31cd4a7b676665402cf575904"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -304,7 +304,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "strum",
- "syn 3.0.3",
+ "syn 2.0.119",
  "unicode-ident",
  "void",
 ]
@@ -322,9 +322,9 @@ dependencies = [
 
 [[package]]
 name = "educe"
-version = "0.7.6"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e451fac8dd8dece16234604bf1efce6e90fddd8ab6ad4d66eec0eca5160959dd"
+checksum = "a00371d2607edea062396ef1ce6ade65c8e915ac7a1277daa198208420f682c6"
 dependencies = [
  "enum-ordinalize",
  "proc-macro2",
@@ -596,7 +596,7 @@ dependencies = [
 [[package]]
 name = "http2"
 version = "0.5.20"
-source = "git+https://github.com/0x676e67/http2?rev=ce505e52ce9c25fb055412cb39b1caaa7a1f70a8#ce505e52ce9c25fb055412cb39b1caaa7a1f70a8"
+source = "git+https://github.com/0x676e67/http2?rev=ddb99c6db7222b1c3b9c72d1286b22b1dfb32918#ddb99c6db7222b1c3b9c72d1286b22b1dfb32918"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -614,7 +614,7 @@ dependencies = [
 [[package]]
 name = "http3"
 version = "0.2.0"
-source = "git+https://github.com/0x676e67/http3?rev=5bd394f3dfb8bc63591627a229c34c02caadc3af#5bd394f3dfb8bc63591627a229c34c02caadc3af"
+source = "git+https://github.com/0x676e67/http3?rev=01f5c9c38943c7c18bbf53d33174344026d74b1b#01f5c9c38943c7c18bbf53d33174344026d74b1b"
 dependencies = [
  "bytes",
  "fastrand",
@@ -628,7 +628,7 @@ dependencies = [
 [[package]]
 name = "http3-datagram"
 version = "0.2.0"
-source = "git+https://github.com/0x676e67/http3?rev=5bd394f3dfb8bc63591627a229c34c02caadc3af#5bd394f3dfb8bc63591627a229c34c02caadc3af"
+source = "git+https://github.com/0x676e67/http3?rev=01f5c9c38943c7c18bbf53d33174344026d74b1b#01f5c9c38943c7c18bbf53d33174344026d74b1b"
 dependencies = [
  "bytes",
  "http3",
@@ -637,7 +637,7 @@ dependencies = [
 [[package]]
 name = "http3-quic"
 version = "0.2.0"
-source = "git+https://github.com/0x676e67/http3?rev=5bd394f3dfb8bc63591627a229c34c02caadc3af#5bd394f3dfb8bc63591627a229c34c02caadc3af"
+source = "git+https://github.com/0x676e67/http3?rev=01f5c9c38943c7c18bbf53d33174344026d74b1b#01f5c9c38943c7c18bbf53d33174344026d74b1b"
 dependencies = [
  "bytes",
  "futures-util",
@@ -927,7 +927,7 @@ dependencies = [
 [[package]]
 name = "netty"
 version = "0.2.5"
-source = "git+https://github.com/0x676e67/netty?rev=0e1e53c0d9e500b253361cf6997559c44d7717b5#0e1e53c0d9e500b253361cf6997559c44d7717b5"
+source = "git+https://github.com/0x676e67/netty?rev=921432bf5d3a7531d9764c4c0e81f9e5a29e5d0f#921432bf5d3a7531d9764c4c0e81f9e5a29e5d0f"
 dependencies = [
  "bytes",
  "futures-channel",
@@ -1586,7 +1586,7 @@ dependencies = [
 [[package]]
 name = "tokio-btls"
 version = "0.5.6"
-source = "git+https://github.com/0x676e67/btls?rev=5ec1c113a03626a5877b34dd6d2ea8d440897a91#5ec1c113a03626a5877b34dd6d2ea8d440897a91"
+source = "git+https://github.com/0x676e67/btls?rev=bfa08724cc51908c0697129ae73951361ec1a662#bfa08724cc51908c0697129ae73951361ec1a662"
 dependencies = [
  "btls",
  "btls-sys",
@@ -1906,7 +1906,7 @@ dependencies = [
 [[package]]
 name = "wreq"
 version = "0.16.1"
-source = "git+https://github.com/0x676e67/wreq?rev=18d500474139c6740c841d3263f82a7eb1ac4883#18d500474139c6740c841d3263f82a7eb1ac4883"
+source = "git+https://github.com/0x676e67/wreq?rev=7aacdf7fbfe0b79a1ed02727afcbb565309dfcc7#7aacdf7fbfe0b79a1ed02727afcbb565309dfcc7"
 dependencies = [
  "btls",
  "btls-sys",
@@ -1941,6 +1941,7 @@ dependencies = [
  "tower",
  "tower-http",
  "url",
+ "zeroize",
 ]
 
 [[package]]

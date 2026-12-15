@@ -96,6 +96,7 @@ define_ruby_enum!(
     Chrome156,
     Chrome157,
     Chrome158,
+    Chrome159,
     Edge101,
     Edge122,
     Edge127,

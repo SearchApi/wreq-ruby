@@ -389,7 +389,7 @@ impl Client {
             apply_option!(set_if_some, builder, params.https_only, https_only);
 
             // TLS options.
-            apply_option!(set_if_some, builder, params.verify, tls_cert_verification);
+            apply_option!(set_if_some, builder, params.verify, tls_verify);
             apply_option!(set_if_some, builder, params.tls_info, tls_info);
 
             if let Some(bundle) = ca_bundle {
