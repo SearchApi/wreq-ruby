@@ -70,6 +70,7 @@ module Wreq
       Chrome156 = nil
       Chrome157 = nil
       Chrome158 = nil
+      Chrome159 = nil
 
       Edge101 = nil
       Edge122 = nil
