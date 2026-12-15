@@ -59,8 +59,8 @@ impl RuntimeHandle {
     /// Build a future off the GVL and block on it to completion on this runtime.
     ///
     /// Keeping synchronous setup (such as request building and serialization)
-    /// inside `make_future` avoids bloating the async state machine while still
-    /// running CPU work without holding Ruby's GVL.
+    /// inside `make_future` keeps it off the GVL and out of the async state
+    /// machine. Cancellation is checked before setup and again before polling.
     ///
     /// # Errors
     ///
@@ -79,11 +79,11 @@ impl RuntimeHandle {
     {
         let runtime = self.resolve(ruby)?;
         let result = gvl::nogvl_cancellable(ruby, |flag| {
-            let future = {
+            let future = flag.run(|| {
                 let _enter = runtime.enter();
                 make_future()
-            };
-            runtime.block_on(flag.run(future))
+            });
+            runtime.block_on(future)
         })?;
 
         result.ok_or_else(|| interrupt_error(ruby))
@@ -127,6 +127,9 @@ fn default_runtime(ruby: &Ruby) -> Result<&'static TokioRuntime, magnus::Error> 
 
 /// Block on a future to completion on the current process's default Tokio runtime.
 ///
+/// Move local handles into the future (e.g. `async move { tx.send(bytes).await }`)
+/// so the no-GVL process guard owns them during the wait.
+///
 /// # Errors
 ///
 /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
@@ -135,7 +138,7 @@ fn default_runtime(ruby: &Ruby) -> Result<&'static TokioRuntime, magnus::Error> 
 /// thread termination propagate through the no-GVL boundary.
 pub(crate) fn block_on<F>(ruby: &Ruby, future: F) -> Result<F::Output, magnus::Error>
 where
-    F: Future,
+    F: Future + 'static,
 {
     RuntimeHandle::Default.block_on(ruby, future)
 }
