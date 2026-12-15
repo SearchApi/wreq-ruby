@@ -10,7 +10,7 @@
 //! ```no_run
 //! use std::time::Duration;
 //! use wreq::Client;
-//! use wreq_util::middleware::delay::DelayLayer;
+//! use wreq_util::tower::delay::DelayLayer;
 //!
 //! let client = Client::builder()
 //!     .layer(DelayLayer::new(Duration::from_secs(1)))
@@ -23,7 +23,7 @@
 //! ```no_run
 //! use std::time::Duration;
 //! use wreq::Client;
-//! use wreq_util::middleware::delay::JitterDelayLayer;
+//! use wreq_util::tower::delay::JitterDelayLayer;
 //!
 //! let client = Client::builder()
 //!     .layer(JitterDelayLayer::new(Duration::from_secs(1), 0.2))

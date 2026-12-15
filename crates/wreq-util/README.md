@@ -20,12 +20,14 @@ See the [crate documentation](https://docs.rs/wreq-util/latest/wreq_util) for mo
 
 ## Example
 
+This vendored copy uses the development wreq revision locked in the [root Cargo.lock](../../Cargo.lock). Building it independently requires the same Git patches.
+
 The following example uses the [Tokio](https://tokio.rs) runtime with optional features enabled by adding this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["full"] }
-wreq = "6.0.0-rc"
+wreq = "0.16.1"
 wreq-util = "3.0.0-rc"
 ```
 
