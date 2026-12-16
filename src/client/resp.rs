@@ -9,6 +9,7 @@ use magnus::{Error, Module, RArray, RModule, Ruby, Value, scan_args::scan_args};
 use wreq::Uri;
 
 use crate::{
+    RModuleExt,
     arch::ProcessLocal,
     client::body::{json::Json, stream::BodyReceiver},
     cookie::Cookie,
@@ -296,8 +297,8 @@ impl Response {
     }
 }
 
-pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let response = crate::define_wrapped_class::<Response>(ruby, gem_module, "Response")?;
+pub fn include(gem_module: &RModule) -> Result<(), Error> {
+    let response = gem_module.define_wrapped_class::<Response>("Response")?;
     response.define_method("code", magnus::method!(Response::code, 0))?;
     response.define_method("status", magnus::method!(Response::status, 0))?;
     response.define_method("version", magnus::method!(Response::version, 0))?;
