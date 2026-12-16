@@ -2,7 +2,10 @@ use ::serde::Deserialize;
 use magnus::{Error, Module, Object, RModule, Ruby, Value, function, method, typed_data::Obj};
 use wreq::IntoEmulation;
 
-use crate::options::{NativeOption, Options};
+use crate::{
+    RModuleExt,
+    options::{NativeOption, Options},
+};
 
 /// Keyword arguments accepted by `Wreq::Emulation.new`.
 #[derive(Default, Deserialize)]
@@ -260,9 +263,9 @@ impl Emulation {
     }
 }
 
-pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
+pub fn include(gem_module: &RModule) -> Result<(), Error> {
     // Profile enum binding
-    let profile = gem_module.define_class("Profile", ruby.class_object())?;
+    let profile = gem_module.define_wrapped_class::<Profile>("Profile")?;
     profile.define_method("to_s", method!(Profile::to_s, 0))?;
     profile.define_method("==", method!(Profile::equals, 1))?;
     profile.define_method("eql?", method!(Profile::is_eql, 1))?;
@@ -270,7 +273,7 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
     Profile::define_constants(profile)?;
 
     // Platform enum binding
-    let platform = gem_module.define_class("Platform", ruby.class_object())?;
+    let platform = gem_module.define_wrapped_class::<Platform>("Platform")?;
     platform.define_method("to_s", method!(Platform::to_s, 0))?;
     platform.define_method("to_sym", method!(Platform::to_sym, 0))?;
     platform.define_method("==", method!(Platform::equals, 1))?;
@@ -279,7 +282,7 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
     Platform::define_constants(platform)?;
 
     // Emulation class binding
-    let emulation = gem_module.define_class("Emulation", ruby.class_object())?;
+    let emulation = gem_module.define_wrapped_class::<Emulation>("Emulation")?;
     emulation.define_singleton_method("new", function!(Emulation::new, -1))?;
     Ok(())
 }
