@@ -406,7 +406,7 @@ mod helper {
 
 /// Register `Wreq::Headers` and its native methods with Ruby.
 pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let headers_class = gem_module.define_class("Headers", ruby.class_object())?;
+    let headers_class = crate::define_wrapped_class::<Headers>(ruby, gem_module, "Headers")?;
 
     // Core bindings expose direct HeaderMap operations.
     headers_class.define_method("get", method!(Headers::get, 1))?;

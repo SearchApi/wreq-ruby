@@ -38,7 +38,7 @@ impl TlsInfo {
 
 /// Define the `Wreq::TlsInfo` Ruby class and its readers.
 pub(crate) fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let tls_info_class = gem_module.define_class("TlsInfo", ruby.class_object())?;
+    let tls_info_class = crate::define_wrapped_class::<TlsInfo>(ruby, gem_module, "TlsInfo")?;
     tls_info_class.define_method(
         "peer_certificate",
         magnus::method!(TlsInfo::peer_certificate, 0),

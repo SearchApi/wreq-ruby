@@ -44,7 +44,8 @@ impl From<Body> for wreq::Body {
 }
 
 pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let sender_class = gem_module.define_class("BodySender", ruby.class_object())?;
+    let sender_class =
+        crate::define_wrapped_class::<stream::BodySender>(ruby, gem_module, "BodySender")?;
     sender_class.define_singleton_method("new", function!(stream::BodySender::new, -1))?;
     sender_class.define_method("push", method!(stream::BodySender::push, 1))?;
     sender_class.define_method("close", magnus::method!(stream::BodySender::close, 0))?;

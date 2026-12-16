@@ -128,7 +128,7 @@ impl From<wreq::StatusCode> for StatusCode {
 }
 
 pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let method_class = gem_module.define_class("Method", ruby.class_object())?;
+    let method_class = crate::define_wrapped_class::<Method>(ruby, gem_module, "Method")?;
     Method::define_constants(method_class)?;
     method_class.define_method("to_s", method!(Method::to_s, 0))?;
     method_class.define_method("to_sym", method!(Method::to_sym, 0))?;
@@ -136,14 +136,15 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
     method_class.define_method("eql?", method!(Method::is_eql, 1))?;
     method_class.define_method("hash", method!(Method::hash_value, 0))?;
 
-    let version_class = gem_module.define_class("Version", ruby.class_object())?;
+    let version_class = crate::define_wrapped_class::<Version>(ruby, gem_module, "Version")?;
     Version::define_constants(version_class)?;
     version_class.define_method("to_s", method!(Version::to_s, 0))?;
     version_class.define_method("==", method!(Version::equals, 1))?;
     version_class.define_method("eql?", method!(Version::is_eql, 1))?;
     version_class.define_method("hash", method!(Version::hash_value, 0))?;
 
-    let status_code_class = gem_module.define_class("StatusCode", ruby.class_object())?;
+    let status_code_class =
+        crate::define_wrapped_class::<StatusCode>(ruby, gem_module, "StatusCode")?;
     status_code_class.define_method("as_int", method!(StatusCode::as_int, 0))?;
     status_code_class.define_method("informational?", method!(StatusCode::is_informational, 0))?;
     status_code_class.define_method("success?", method!(StatusCode::is_success, 0))?;

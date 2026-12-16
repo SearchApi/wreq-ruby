@@ -16,7 +16,7 @@ mod options;
 mod rt;
 mod tls;
 
-use magnus::{Error, Module, Ruby, Value};
+use magnus::{Error, Module, RClass, RModule, Ruby, TypedData, Value};
 
 use crate::{
     client::{Client, resp::Response},
@@ -25,6 +25,18 @@ use crate::{
 
 const RUBY_MODULE_NAME: &str = "Wreq";
 const VERSION: &str = include_str!("../VERSION");
+
+fn define_wrapped_class<T: TypedData>(
+    ruby: &Ruby,
+    module: &RModule,
+    name: &str,
+) -> Result<RClass, Error> {
+    let class = module.define_class(name, ruby.class_object())?;
+    // Magnus unwraps a Ruby const_get on first use. Populate its cache at load
+    // time so Thread#exit during a request cannot turn that lookup into a panic.
+    T::class(ruby);
+    Ok(class)
+}
 
 /// Send a HTTP request.
 #[inline]
