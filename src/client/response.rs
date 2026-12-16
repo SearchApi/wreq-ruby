@@ -299,7 +299,7 @@ impl Response {
 }
 
 pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let response = gem_module.define_class("Response", ruby.class_object())?;
+    let response = crate::define_wrapped_class::<Response>(ruby, gem_module, "Response")?;
     response.define_method("code", magnus::method!(Response::code, 0))?;
     response.define_method("status", magnus::method!(Response::status, 0))?;
     response.define_method("version", magnus::method!(Response::version, 0))?;

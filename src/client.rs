@@ -521,7 +521,7 @@ impl Client {
 }
 
 pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), magnus::Error> {
-    let client_class = gem_module.define_class("Client", ruby.class_object())?;
+    let client_class = crate::define_wrapped_class::<Client>(ruby, gem_module, "Client")?;
     client_class.define_singleton_method("new", function!(Client::new, -1))?;
     client_class.define_method("request", method!(Client::request, -1))?;
     client_class.define_method("get", method!(Client::get, -1))?;
