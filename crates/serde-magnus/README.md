@@ -8,7 +8,7 @@
 ## Local maintenance
 
 This crate is based on [OneSignal's serde_magnus 0.11.0 source][upstream]. It
-uses the same Magnus 0.9 series and Rust 1.98 minimum as `wreq-ruby`.
+uses Magnus 0.9 and requires Rust 1.98 or later.
 
 ### Local patches
 

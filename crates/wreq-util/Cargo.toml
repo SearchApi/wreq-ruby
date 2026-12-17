@@ -9,7 +9,7 @@ version = "3.0.0-rc.14"
 readme = "README.md"
 license = "Apache-2.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -23,13 +23,13 @@ tokio-rt = ["wreq/tokio-rt"]
 compio-rt = ["wreq/compio-rt"]
 
 emulation = [
+    "wreq/http2",
     "dep:typed-builder",
     "dep:brotli",
     "dep:flate2",
     "dep:zstd",
     "dep:chromium-roots",
     "wreq/chromium-roots",
-    "wreq/http2",
 ]
 emulation-serde = ["dep:serde"]
 emulation-compression = []

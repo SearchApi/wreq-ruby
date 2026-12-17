@@ -1,6 +1,6 @@
 pub(crate) mod body;
-pub mod req;
-pub mod resp;
+pub mod request;
+pub mod response;
 
 mod ca;
 mod param;
@@ -14,9 +14,10 @@ use magnus::{Module, Object, RModule, Ruby, Value, function, method, typed_data:
 use wreq::Proxy;
 
 use crate::{
+    RModuleExt,
     arch::{ProcessLocal, SUPPORTS_INTERFACE, SUPPORTS_TCP_USER_TIMEOUT},
     args::{self, derive_deftly_template_RubyArgs},
-    client::{req::Request, resp::Response},
+    client::{request::Request, response::Response},
     cookie::Jar,
     emulate::Emulation,
     error::wreq_error,
@@ -83,11 +84,11 @@ struct Builder {
     tcp_reuse_address: Option<bool>,
 
     // ========= Connection pool options =========
-    /// Set an optional timeout for idle sockets being kept-alive. (in seconds)
+    /// Idle connection reuse timeout, in seconds.
     pool_idle_timeout: Option<u64>,
-    /// Sets the maximum idle connection per host allowed in the pool.
+    /// Maximum idle connections retained per pool key.
     pool_max_idle_per_host: Option<usize>,
-    /// Sets the maximum number of connections in the pool.
+    /// Maximum compatibility groups retaining reusable connections; zero is unlimited.
     pool_max_size: Option<usize>,
 
     // ========= Protocol options =========
@@ -301,7 +302,7 @@ impl Client {
             apply_option!(builder, params.https_only);
 
             // TLS options.
-            apply_option!(builder, params.verify => tls_cert_verification);
+            apply_option!(builder, params.verify => tls_verify);
             apply_option!(builder, params.tls_info);
 
             if let Some(bundle) = ca_bundle {
@@ -404,8 +405,8 @@ impl Client {
     }
 }
 
-pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), magnus::Error> {
-    let client_class = gem_module.define_class("Client", ruby.class_object())?;
+pub fn include(gem_module: &RModule) -> Result<(), magnus::Error> {
+    let client_class = gem_module.define_wrapped_class::<Client>("Client")?;
     client_class.define_singleton_method("new", function!(Client::new, -1))?;
     client_class.define_method("request", method!(Client::request, -1))?;
     client_class.define_method("get", method!(Client::get, -1))?;
@@ -417,7 +418,7 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), magnus::Error> {
     client_class.define_method("trace", method!(Client::trace, -1))?;
     client_class.define_method("patch", method!(Client::patch, -1))?;
 
-    resp::include(ruby, gem_module)?;
-    body::include(ruby, gem_module)?;
+    response::include(gem_module)?;
+    body::include(gem_module)?;
     Ok(())
 }

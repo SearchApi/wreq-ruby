@@ -74,6 +74,7 @@ define_enum!(
     Chrome156 => ("chrome_156", v156::emulation),
     Chrome157 => ("chrome_157", v157::emulation),
     Chrome158 => ("chrome_158", v158::emulation),
+    Chrome159 => ("chrome_159", v159::emulation),
 
     // Edge versions
     Edge101 => ("edge_101", edge101::emulation),
@@ -281,15 +282,15 @@ pub struct Emulation {
 }
 
 impl Emulation {
-    /// Returns a random variant of the `Profile` enum.
+    /// Returns an emulation with a randomly selected profile and platform.
     ///
     /// # Examples
     ///
     /// ```
+    /// use wreq::IntoEmulation;
     /// use wreq_util::Emulation;
     ///
-    /// let random_emulation = Emulation::random();
-    /// println!("{:?}", random_emulation);
+    /// let config = Emulation::random().into_emulation();
     /// ```
     pub fn random() -> Emulation {
         let rand = crate::rand::fast_random();
@@ -320,10 +321,10 @@ impl Emulation {
     /// # Examples
     ///
     /// ```
+    /// use wreq::IntoEmulation;
     /// use wreq_util::Emulation;
     ///
-    /// let random_emulation = Emulation::weighted_random();
-    /// println!("{:?}", random_emulation);
+    /// let config = Emulation::weighted_random().into_emulation();
     /// ```
     pub fn weighted_random() -> Emulation {
         use Platform::*;

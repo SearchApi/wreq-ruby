@@ -19,6 +19,7 @@ use magnus::{
 use wreq::header::{self, HeaderMap, HeaderValue};
 
 use crate::{
+    RModuleExt,
     arch::ProcessLocal,
     args::derive_deftly_template_RubyArgs,
     error::{header_value_error, type_error},
@@ -331,7 +332,8 @@ impl Jar {
     /// # Errors
     ///
     /// Returns `Wreq::ForkError` when the jar belongs to a parent process, or
-    /// `TypeError` when `cookie` is neither a [`Cookie`] nor a String.
+    /// `TypeError` for ordinary failures converting `cookie` to a String.
+    /// Ruby exceptions outside `StandardError` and non-local jumps propagate unchanged.
     pub fn add(&self, cookie: Value, url: String) -> Result<(), Error> {
         let ruby = Ruby::get_with(cookie);
         // Preserve the inherited-jar error before running a Ruby string conversion.
@@ -343,8 +345,13 @@ impl Jar {
             return gvl::nogvl(&ruby, move || jar.add(cookie, &url));
         }
 
-        let cookie = String::try_convert(cookie)
-            .map_err(|_| type_error(&ruby, "cookie must be a Wreq::Cookie or String"))?;
+        let cookie = String::try_convert(cookie).map_err(|err| {
+            if err.is_kind_of(ruby.exception_standard_error()) {
+                type_error(&ruby, "cookie must be a Wreq::Cookie or String")
+            } else {
+                err
+            }
+        })?;
         let jar = self.clone_store(&ruby)?;
         gvl::nogvl(&ruby, move || jar.add(cookie.as_ref(), &url))
     }
@@ -492,9 +499,9 @@ mod helper {
     }
 }
 
-pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
+pub fn include(gem_module: &RModule) -> Result<(), Error> {
     // SameSite enum
-    let same_site_class = gem_module.define_class("SameSite", ruby.class_object())?;
+    let same_site_class = gem_module.define_wrapped_class::<SameSite>("SameSite")?;
     SameSite::define_constants(same_site_class)?;
     same_site_class.define_method("to_s", method!(SameSite::to_s, 0))?;
     same_site_class.define_method("to_sym", method!(SameSite::to_sym, 0))?;
@@ -503,7 +510,7 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
     same_site_class.define_method("hash", method!(SameSite::hash_value, 0))?;
 
     // Cookie class
-    let cookie_class = gem_module.define_class("Cookie", ruby.class_object())?;
+    let cookie_class = gem_module.define_wrapped_class::<Cookie>("Cookie")?;
     cookie_class.define_singleton_method("new", function!(Cookie::new, -1))?;
     cookie_class.define_method("name", method!(Cookie::name, 0))?;
     cookie_class.define_method("value", method!(Cookie::value, 0))?;
@@ -522,7 +529,7 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
     cookie_class.define_method("to_s", method!(Cookie::to_s, 0))?;
 
     // Jar class
-    let jar_class = gem_module.define_class("Jar", ruby.class_object())?;
+    let jar_class = gem_module.define_wrapped_class::<Jar>("Jar")?;
     jar_class.define_singleton_method("new", function!(Jar::new, 0))?;
     jar_class.define_method("get_all", method!(Jar::get_all, 0))?;
     jar_class.define_method("add", method!(Jar::add, 2))?;

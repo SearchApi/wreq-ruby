@@ -42,7 +42,7 @@ module Wreq
 
     # Value-based equality. Returns true when both represent the same HTTP method.
     # @param other [Object]
-    # @return [Boolean]    
+    # @return [Boolean]
     unless method_defined?(:==)
       def ==(other)
       end
@@ -77,7 +77,9 @@ module Wreq
       HTTP_10 = nil # @return [Wreq::Version] HTTP/1.0
       HTTP_11 = nil # @return [Wreq::Version] HTTP/1.1
       HTTP_2 = nil # @return [Wreq::Version] HTTP/2
-      HTTP_3 = nil # @return [Wreq::Version] HTTP/3
+      # @return [Wreq::Version] HTTP/3 version identifier. This branch does not
+      #   support sending requests over HTTP/3.
+      HTTP_3 = nil
     end
 
     # Returns a string representation of the HTTP version.

@@ -1,13 +1,20 @@
 # frozen_string_literal: true
 
+require "json"
+
 Gem::Specification.new do |spec|
   spec.name = "wreq"
   # RubyGems integrates and expects `cargo`.
   # Read more about
   # [Gem::Ext::CargoBuilder](https://github.com/rubygems/rubygems/blob/v3.5.23/lib/rubygems/ext/cargo_builder.rb)
   #
-  # RubyGems accepts a fourth version segment, which Cargo does not.
-  spec.version = File.read(File.join(__dir__, "VERSION")).strip
+  # Cargo stores the fourth RubyGems version segment as build metadata (1.3.2+5).
+  cargo_output = IO.popen(%w[cargo metadata --no-deps --format-version 1], chdir: __dir__, &:read)
+  cargo_output.force_encoding("UTF-8")
+  spec.version = JSON.parse(cargo_output)
+    .fetch("packages")
+    .find { |p| p["name"] == "wreq-ruby" }
+    .fetch("version").tr("+", ".")
   spec.authors = ["SearchApi"]
   spec.email = ["support@searchapi.io"]
   spec.summary = "Ruby bindings for wreq, an HTTP client with TLS/HTTP2 browser fingerprinting"

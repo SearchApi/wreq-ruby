@@ -115,6 +115,7 @@ guard_pid = fork do
     warn "inherited_snapshots=ok"
 
     expect_fork_error("module_request") { Wreq.get(url) }
+    expect_fork_error("invalid_request") { Wreq.get("/relative") }
     expect_fork_error("fresh_client_request") { Wreq::Client.new.get(url) }
     expect_fork_error("fresh_body_sender_push") { Wreq::BodySender.new.push("chunk") }
     expect_fork_error("inherited_body_sender_push") do

@@ -1,3 +1,5 @@
+//! Ruby response bindings and response-body lifecycle management.
+
 use std::cell::{Ref, RefCell, RefMut};
 
 use bytes::Bytes;
@@ -9,6 +11,7 @@ use magnus::{Error, Module, RArray, RModule, RString, Ruby, Value, scan_args::sc
 use mime::Mime;
 
 use crate::{
+    RModuleExt,
     arch::ProcessLocal,
     client::body::json::Json,
     cookie::Cookie,
@@ -544,8 +547,8 @@ pub(crate) fn check_unstarted_body_read_drop(ruby: &Ruby) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let response = gem_module.define_class("Response", ruby.class_object())?;
+pub fn include(gem_module: &RModule) -> Result<(), Error> {
+    let response = gem_module.define_wrapped_class::<Response>("Response")?;
     response.define_method("code", magnus::method!(Response::code, 0))?;
     response.define_method("status", magnus::method!(Response::status, 0))?;
     response.define_method("version", magnus::method!(Response::version, 0))?;

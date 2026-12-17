@@ -8,7 +8,7 @@
 //!
 //! The request's `gzip` field accepts both `:gzip` and `"gzip"`. Passing both
 //! keys raises a duplicate-option error, even when the first value is `nil`.
-//! This example uses the same private macros as `client/req.rs`.
+//! This example uses the same private macros as `client/request.rs`.
 //!
 //! ```rust,ignore
 //! use crate::args::derive_deftly_template_RubyArgs;

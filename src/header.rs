@@ -20,7 +20,10 @@ use magnus::{
 };
 use wreq::header::OrigHeaderMap;
 
-use crate::error::{header_type_error, header_value_error};
+use crate::{
+    RModuleExt,
+    error::{header_type_error, header_value_error},
+};
 
 use self::helper::{
     ensure_header_count, from_source, header_count_error, parse_header_name, parse_header_values,
@@ -450,7 +453,7 @@ mod helper {
 
 /// Register `Wreq::Headers` and its native methods with Ruby.
 pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let headers_class = gem_module.define_class("Headers", ruby.class_object())?;
+    let headers_class = gem_module.define_wrapped_class::<Headers>("Headers")?;
 
     // Core bindings expose direct HeaderMap operations.
     headers_class.define_method("get", method!(Headers::get, 1))?;

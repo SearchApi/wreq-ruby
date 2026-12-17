@@ -1,3 +1,5 @@
+//! Request option parsing, native request construction, and execution.
+
 use std::{net::IpAddr, time::Duration};
 
 use derive_deftly::Deftly;
@@ -14,7 +16,7 @@ use super::{
 use crate::{
     arch::{ProcessLocal, SUPPORTS_INTERFACE},
     args::{self, derive_deftly_template_RubyArgs},
-    client::{query::Query, resp::Response},
+    client::{query::Query, response::Response},
     cookie::Cookies,
     emulate::Emulation,
     error::wreq_error,
