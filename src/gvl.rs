@@ -3,6 +3,7 @@
 use std::{
     ffi::c_void,
     future::poll_fn,
+    mem,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::pin,
     ptr::{from_ref, null_mut},
@@ -23,27 +24,34 @@ use crate::arch::ProcessLocal;
 /// request captures and responses can share one stack slot across Ruby jumps.
 enum Args<F, R> {
     Pending(Option<F>),
-    Completed(std::thread::Result<R>),
+    Completed(Option<std::thread::Result<R>>),
 }
 
 impl<F, R> Args<F, R> {
-    /// Convert the outcome on the calling Ruby thread with the GVL held.
+    /// Empty the slot in its owner after Ruby's interrupt checks. Taking only
+    /// the active field avoids moving a large request capture with a small result.
     ///
     /// # Errors
     ///
     /// Returns `RuntimeError` if the callback panicked or never ran.
-    fn into_result(self, ruby: &Ruby) -> Result<R, Error> {
-        match self {
-            Self::Completed(Ok(output)) => Ok(output),
-            Self::Completed(Err(_)) => Err(Error::new(
-                ruby.exception_runtime_error(),
-                "native no-GVL operation panicked",
-            )),
-            Self::Pending(_) => Err(Error::new(
-                ruby.exception_runtime_error(),
-                "no-GVL callback did not run",
-            )),
+    fn take_result(&mut self, ruby: &Ruby) -> Result<R, Error> {
+        if let Self::Completed(outcome) = self
+            && let Some(result) = outcome.take()
+        {
+            return result.map_err(|_| {
+                Error::new(
+                    ruby.exception_runtime_error(),
+                    "native no-GVL operation panicked",
+                )
+            });
         }
+        if let Self::Pending(work) = self {
+            drop(work.take());
+        }
+        Err(Error::new(
+            ruby.exception_runtime_error(),
+            "no-GVL callback did not run",
+        ))
     }
 }
 
@@ -126,11 +134,11 @@ where
 
     if let Some(args) = slot.get_mut_if_owned()
         && let Args::Pending(work) = args
-        && let Some(func) = work.take()
     {
-        // The closure is consumed once, even on panic. Keep the payload in the
-        // owner's slot so neither it nor a Ruby error is handled in this C frame.
-        *args = Args::Completed(catch_unwind(AssertUnwindSafe(func)));
+        // Taking the closure inside catch_unwind keeps large captures out of
+        // its temporary storage. Save the panic payload for the owning caller.
+        let outcome = catch_unwind(AssertUnwindSafe(|| work.take().map(|func| func())));
+        *args = Args::Completed(outcome.transpose());
     }
 
     null_mut()
@@ -220,7 +228,11 @@ where
         }
         ruby.qnil().as_raw()
     })?;
-    args.into_inner(ruby)?.into_result(ruby)
+    let result = args.get_mut(ruby)?.take_result(ruby);
+    // Only the empty slot remains. Its Drop would check the same owner again.
+    // Ruby jumps above still leave cleanup to ProcessLocal.
+    mem::forget(args);
+    result
 }
 
 #[cfg(test)]
@@ -298,7 +310,7 @@ pub(crate) mod tests {
                 );
             }
         }
-        args.into_inner(ruby)?.into_result(ruby)
+        args.get_mut(ruby)?.take_result(ruby)
     }
 
     #[derive(Debug)]
@@ -422,6 +434,19 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    fn check_unstarted_callback(ruby: &Ruby) {
+        let probe = Arc::new(());
+        let capture = probe.clone();
+        let mut args = Args::<_, ()>::Pending(Some(move || drop(capture)));
+        let error = args.take_result(ruby).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "RuntimeError: no-GVL callback did not run"
+        );
+        // The wrapper must be free to discard the slot without running its Drop.
+        assert_eq!(Arc::strong_count(&probe), 1);
+    }
+
     fn check_native_panic(ruby: &Ruby, cancellable: bool) -> Result<(), Error> {
         let probe = Arc::new(());
         let payload = probe.clone();
@@ -444,6 +469,40 @@ pub(crate) mod tests {
         assert!(error.is_kind_of(ruby.exception_interrupt()));
         assert_eq!(error.to_string(), "interrupt native work");
         assert_eq!(Arc::strong_count(&probe), 1);
+        Ok(())
+    }
+
+    fn check_masked_interrupt(ruby: &Ruby, cancellable: bool) -> Result<(), Error> {
+        let work = ruby.proc_from_fn(move |ruby, _, _| {
+            let (interrupter, wait) = interrupt_during_wait(ruby);
+            let result = run::<()>(ruby, cancellable, || {
+                wait();
+                panic!("panic with a masked interrupt");
+            });
+            let _: Value = interrupter.funcall("value", ())?;
+            result
+        });
+        let events: Vec<String> = magnus::eval!(
+            ruby,
+            r#"
+                events = []
+                begin
+                  Thread.handle_interrupt(Interrupt => :never) do
+                    work.call
+                  rescue RuntimeError => error
+                    events << error.message if Thread.pending_interrupt?(Interrupt)
+                  end
+                rescue Interrupt => error
+                  events << error.message
+                end
+                events
+            "#,
+            work
+        )?;
+        assert_eq!(
+            events,
+            ["native no-GVL operation panicked", "interrupt native work"]
+        );
         Ok(())
     }
 
@@ -523,8 +582,10 @@ pub(crate) mod tests {
     fn ruby_events_at_native_boundaries() {
         Ruby::init(|ruby| {
             crate::init(ruby)?;
+            check_unstarted_callback(ruby);
             for cancellable in [false, true] {
                 check_native_panic(ruby, cancellable)?;
+                check_masked_interrupt(ruby, cancellable)?;
                 check_interrupt(ruby, cancellable, InterruptAt::Entry)?;
                 check_interrupt(ruby, cancellable, InterruptAt::Return)?;
             }
