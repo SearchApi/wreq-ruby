@@ -5,6 +5,8 @@
 
 use magnus::{Error, Module, RArray, RModule, RString, Ruby, value::ReprValue};
 
+use crate::RModuleExt;
+
 /// Read-only Ruby wrapper around [`wreq::tls::TlsInfo`].
 ///
 /// The native value keeps certificate bytes alive independently of the response
@@ -37,8 +39,8 @@ impl TlsInfo {
 }
 
 /// Define the `Wreq::TlsInfo` Ruby class and its readers.
-pub(crate) fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let tls_info_class = gem_module.define_class("TlsInfo", ruby.class_object())?;
+pub(crate) fn include(gem_module: &RModule) -> Result<(), Error> {
+    let tls_info_class = gem_module.define_wrapped_class::<TlsInfo>("TlsInfo")?;
     tls_info_class.define_method(
         "peer_certificate",
         magnus::method!(TlsInfo::peer_certificate, 0),
