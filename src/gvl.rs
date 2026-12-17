@@ -19,10 +19,11 @@ use tokio::sync::Notify;
 
 use crate::arch::ProcessLocal;
 
-/// The owner keeps both unstarted work and completed outcomes across Ruby jumps.
-struct Args<F, R> {
-    func: Option<F>,
-    result: Option<std::thread::Result<R>>,
+/// The callback takes the closure before producing an outcome, so large
+/// request captures and responses can share one stack slot across Ruby jumps.
+enum Args<F, R> {
+    Pending(Option<F>),
+    Completed(std::thread::Result<R>),
 }
 
 impl<F, R> Args<F, R> {
@@ -32,13 +33,13 @@ impl<F, R> Args<F, R> {
     ///
     /// Returns `RuntimeError` if the callback panicked or never ran.
     fn into_result(self, ruby: &Ruby) -> Result<R, Error> {
-        match self.result {
-            Some(Ok(output)) => Ok(output),
-            Some(Err(_)) => Err(Error::new(
+        match self {
+            Self::Completed(Ok(output)) => Ok(output),
+            Self::Completed(Err(_)) => Err(Error::new(
                 ruby.exception_runtime_error(),
                 "native no-GVL operation panicked",
             )),
-            None => Err(Error::new(
+            Self::Pending(_) => Err(Error::new(
                 ruby.exception_runtime_error(),
                 "no-GVL callback did not run",
             )),
@@ -124,11 +125,12 @@ where
     let slot = unsafe { &mut *arg.cast::<ProcessLocal<Args<F, R>>>() };
 
     if let Some(args) = slot.get_mut_if_owned()
-        && let Some(func) = args.func.take()
+        && let Args::Pending(work) = args
+        && let Some(func) = work.take()
     {
         // The closure is consumed once, even on panic. Keep the payload in the
         // owner's slot so neither it nor a Ruby error is handled in this C frame.
-        args.result = Some(catch_unwind(AssertUnwindSafe(func)));
+        *args = Args::Completed(catch_unwind(AssertUnwindSafe(func)));
     }
 
     null_mut()
@@ -196,10 +198,7 @@ where
     F: FnOnce() -> R + Send,
     R: Send,
 {
-    let mut args = ProcessLocal::new(Args {
-        func: Some(func),
-        result: None,
-    });
+    let mut args = ProcessLocal::new(Args::Pending(Some(func)));
     let args_ptr = (&raw mut args).cast();
     let (unblock, flag_ptr) = match flag {
         Some(flag) => (
@@ -282,12 +281,9 @@ pub(crate) mod tests {
         ruby: &Ruby,
         wait: F,
     ) -> Result<(), Error> {
-        let mut args = ProcessLocal::new(Args::<F, ()> {
-            func: Some(wait),
-            result: None,
-        });
+        let mut args = ProcessLocal::new(Args::Pending(Some(wait)));
         // gvl2 may skip the callback when an unrelated interrupt is already pending.
-        while args.get(ruby)?.result.is_none() {
+        while matches!(args.get(ruby)?, Args::Pending(_)) {
             ruby.thread_check_ints()?;
             #[allow(unsafe_code)]
             // SAFETY: The calling Ruby thread holds the GVL. Only the synchronous
