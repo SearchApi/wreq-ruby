@@ -8,9 +8,10 @@
 
 use std::{fmt, sync::Arc};
 
-use ::serde::Deserialize;
 use bytes::Bytes;
 use cookie::{Cookie as RawCookie, ParseError, time::Duration};
+use derive_deftly::Deftly;
+use educe::Educe;
 use magnus::{
     Error, Module, Object, RHash, RModule, RString, Ruby, Time, TryConvert, Value, function,
     method, r_hash::ForEach, typed_data::Obj, value::ReprValue,
@@ -20,9 +21,9 @@ use wreq::header::{self, HeaderMap, HeaderValue};
 use crate::{
     RModuleExt,
     arch::ProcessLocal,
+    args::derive_deftly_template_RubyArgs,
     error::{header_value_error, type_error},
     gvl,
-    options::{NativeOption, Options},
 };
 
 use self::helper::{CookieExpiration, to_ruby_time, to_unix_timestamp};
@@ -50,7 +51,9 @@ pub struct Cookie(RawCookie<'static>);
 pub struct Cookies(pub Vec<HeaderValue>);
 
 /// Keyword options accepted by `Wreq::Cookie.new`.
-#[derive(Deserialize)]
+#[derive(Educe, Deftly)]
+#[educe(Default)]
+#[derive_deftly(RubyArgs)]
 struct Builder {
     /// The Domain attribute.
     domain: Option<String>,
@@ -59,12 +62,12 @@ struct Builder {
     path: Option<String>,
 
     /// The signed Max-Age lifetime in seconds.
-    #[serde(default)]
-    max_age: NativeOption<i64>,
+    #[deftly(arg(defer))]
+    max_age: Option<i64>,
 
     /// The expiration converted from a Ruby `Time` or Numeric value.
-    #[serde(default)]
-    expires: NativeOption<CookieExpiration>,
+    #[deftly(arg(defer))]
+    expires: Option<CookieExpiration>,
 
     /// Whether the cookie is inaccessible to client-side scripts.
     http_only: Option<bool>,
@@ -73,8 +76,8 @@ struct Builder {
     secure: Option<bool>,
 
     /// The SameSite policy.
-    #[serde(default)]
-    same_site: NativeOption<Obj<SameSite>>,
+    #[deftly(arg(defer))]
+    same_site: Option<Obj<SameSite>>,
 }
 
 /// A cookie jar that can be shared with a Ruby `Wreq::Client`.
@@ -92,20 +95,6 @@ impl Default for Jar {
 // ===== impl Builder =====
 
 impl Builder {
-    /// Validates and deserializes a Ruby keyword options hash.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ArgumentError` for unknown or duplicate keys. Invalid values
-    /// return the Ruby conversion error with the option name attached.
-    fn from_options(options: Options<'_>) -> Result<Self, Error> {
-        let mut builder = options.validate_keys::<Self>()?.deserialize::<Self>()?;
-        extract_native_option!(options, builder, max_age);
-        extract_native_option!(options, builder, expires);
-        extract_native_option!(options, builder, same_site);
-        Ok(builder)
-    }
-
     /// Builds a native cookie from its name, value, and optional attributes.
     fn build(mut self, name: String, value: String) -> Cookie {
         let mut cookie = RawCookie::new(name, value);
@@ -149,8 +138,7 @@ impl Cookie {
     pub fn new(ruby: &Ruby, args: &[Value]) -> Result<Self, Error> {
         let args = magnus::scan_args::scan_args::<(String, String), (), (), (), RHash, ()>(args)?;
         let (name, value) = args.required;
-        Builder::from_options(Options::new(ruby, args.keywords))
-            .map(|builder| builder.build(name, value))
+        Builder::from_ruby_hash(ruby, args.keywords).map(|builder| builder.build(name, value))
     }
 
     /// The name of the cookie.
@@ -287,7 +275,7 @@ impl TryConvert for Cookies {
         let ruby = Ruby::get_with(value);
         // try extract uncompressed cookies
         if let Some(rhash) = RHash::from_value(value) {
-            let mut cookies = Vec::new();
+            let mut cookies = Vec::with_capacity(rhash.len());
             rhash.foreach(|name: RString, value: RString| {
                 let cookie = format!("{name}={value}");
                 let header_value = HeaderValue::from_maybe_shared(Bytes::from(cookie))
@@ -348,11 +336,13 @@ impl Jar {
     /// Ruby exceptions outside `StandardError` and non-local jumps propagate unchanged.
     pub fn add(&self, cookie: Value, url: String) -> Result<(), Error> {
         let ruby = Ruby::get_with(cookie);
-        let jar = self.0.get(&ruby)?;
+        // Preserve the inherited-jar error before running a Ruby string conversion.
+        self.0.get(&ruby)?;
 
         if let Ok(cookie) = Obj::<Cookie>::try_convert(cookie) {
-            gvl::nogvl(|| jar.add(cookie.clone_for_jar(), &url));
-            return Ok(());
+            let cookie = cookie.clone_for_jar();
+            let jar = self.clone_store(&ruby)?;
+            return gvl::nogvl(&ruby, move || jar.add(cookie, &url));
         }
 
         let cookie = String::try_convert(cookie).map_err(|err| {
@@ -362,8 +352,8 @@ impl Jar {
                 err
             }
         })?;
-        gvl::nogvl(|| jar.add(cookie.as_ref(), &url));
-        Ok(())
+        let jar = self.clone_store(&ruby)?;
+        gvl::nogvl(&ruby, move || jar.add(cookie.as_ref(), &url))
     }
 
     /// Remove a cookie from this jar by name and URL.
@@ -372,9 +362,8 @@ impl Jar {
     ///
     /// Returns `Wreq::ForkError` when the jar belongs to a parent process.
     pub fn remove(ruby: &Ruby, rb_self: &Self, name: String, url: String) -> Result<(), Error> {
-        let jar = rb_self.0.get(ruby)?;
-        gvl::nogvl(|| jar.remove(name, &url));
-        Ok(())
+        let jar = rb_self.clone_store(ruby)?;
+        gvl::nogvl(ruby, move || jar.remove(name, &url))
     }
 
     /// Clear all cookies in this jar.
@@ -383,9 +372,8 @@ impl Jar {
     ///
     /// Returns `Wreq::ForkError` when the jar belongs to a parent process.
     pub fn clear(ruby: &Ruby, rb_self: &Self) -> Result<(), Error> {
-        let jar = rb_self.0.get(ruby)?;
-        gvl::nogvl(|| jar.clear());
-        Ok(())
+        let jar = rb_self.clone_store(ruby)?;
+        gvl::nogvl(ruby, move || jar.clear())
     }
 
     /// Clone the shared native store in the process that created this jar.
@@ -428,6 +416,12 @@ mod helper {
         fn try_convert(value: Value) -> Result<Self, Error> {
             let ruby = Ruby::get_with(value);
             expiration_from_value(&ruby, value).map(Self)
+        }
+    }
+
+    impl crate::args::FromRubyArg for CookieExpiration {
+        fn from_ruby_arg(ruby: &Ruby, value: Value) -> Result<Self, Error> {
+            expiration_from_value(ruby, value).map(Self)
         }
     }
 

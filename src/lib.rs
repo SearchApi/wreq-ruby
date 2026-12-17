@@ -4,22 +4,21 @@
 #[macro_use]
 mod macros;
 mod arch;
+mod args;
 mod client;
 mod cookie;
 mod emulate;
 mod error;
-mod extractor;
 mod gvl;
 mod header;
 mod http;
-mod options;
 mod rt;
 mod tls;
 
 use magnus::{Error, Module, RClass, RModule, Ruby, TypedData, Value};
 
 use crate::{
-    client::{Client, response::Response},
+    client::{request::Request, response::Response},
     http::Method,
 };
 
@@ -68,55 +67,55 @@ impl RModuleExt for RModule {
 /// Send a HTTP request.
 #[inline]
 pub fn request(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once_from_args(ruby, args)
+    Request::from_method_args(args)?.send(ruby, None)
 }
 
 /// Send a GET request.
 #[inline]
 pub fn get(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once(ruby, Method::GET, args)
+    Request::from_url_args(Method::GET, args)?.send(ruby, None)
 }
 
 /// Send a POST request.
 #[inline]
 pub fn post(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once(ruby, Method::POST, args)
+    Request::from_url_args(Method::POST, args)?.send(ruby, None)
 }
 
 /// Send a PUT request.
 #[inline]
 pub fn put(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once(ruby, Method::PUT, args)
+    Request::from_url_args(Method::PUT, args)?.send(ruby, None)
 }
 
 /// Send a DELETE request.
 #[inline]
 pub fn delete(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once(ruby, Method::DELETE, args)
+    Request::from_url_args(Method::DELETE, args)?.send(ruby, None)
 }
 
 /// Send a HEAD request.
 #[inline]
 pub fn head(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once(ruby, Method::HEAD, args)
+    Request::from_url_args(Method::HEAD, args)?.send(ruby, None)
 }
 
 /// Send an OPTIONS request.
 #[inline]
 pub fn options(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once(ruby, Method::OPTIONS, args)
+    Request::from_url_args(Method::OPTIONS, args)?.send(ruby, None)
 }
 
 /// Send a TRACE request.
 #[inline]
 pub fn trace(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once(ruby, Method::TRACE, args)
+    Request::from_url_args(Method::TRACE, args)?.send(ruby, None)
 }
 
 /// Send a PATCH request.
 #[inline]
 pub fn patch(ruby: &Ruby, args: &[Value]) -> Result<Response, magnus::Error> {
-    Client::request_once(ruby, Method::PATCH, args)
+    Request::from_url_args(Method::PATCH, args)?.send(ruby, None)
 }
 
 /// wreq ruby binding

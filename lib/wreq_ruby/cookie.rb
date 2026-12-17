@@ -53,8 +53,8 @@ unless defined?(Wreq)
       # @param name [String] Cookie name
       # @param value [String] Cookie value
       # @param options [Hash] Optional keyword arguments
-      # @option options [String] :domain Domain attribute
-      # @option options [String] :path Path attribute
+      # @option options [String, Symbol] :domain Domain attribute
+      # @option options [String, Symbol] :path Path attribute
       # @option options [Integer] :max_age Signed Max-Age in seconds.
       #   Zero or negative values expire the cookie immediately.
       # @option options [Time, Numeric] :expires A Time or finite Unix timestamp in seconds

@@ -1,6 +1,30 @@
 require "test_helper"
 
 class RequestParametersTest < Minitest::Test
+  def test_reports_first_invalid_ordinary_option_in_input_order
+    url = "http://127.0.0.1:1/"
+    error = assert_raises(ArgumentError) { Wreq.get(url, basic_auth: [], timeout: false) }
+    assert_includes error.message, ":basic_auth:"
+
+    error = assert_raises(TypeError) { Wreq.get(url, timeout: false, basic_auth: []) }
+    assert_includes error.message, ":timeout:"
+  end
+
+  def test_invalid_json_fails_before_proxy_coercion
+    proxy_calls = 0
+    proxy = Object.new
+    proxy.define_singleton_method(:to_str) do
+      proxy_calls += 1
+      "http://127.0.0.1:1"
+    end
+
+    error = assert_raises(Wreq::BuilderError) do
+      Wreq.post("http://127.0.0.1:1/", proxy: proxy, json: Float::NAN)
+    end
+    assert_includes error.message, ":json:"
+    assert_equal 0, proxy_calls
+  end
+
   def test_query_parameters
     response = Wreq.get("#{HTTPBIN_URL}/get",
       query: {
