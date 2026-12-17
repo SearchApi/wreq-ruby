@@ -82,6 +82,19 @@ A child skips that cleanup. If a signal handler forks and returns normally in
 the child, the native call returns `Wreq::ForkError`. This prevents the child
 from running an inherited callback or taking its result.
 
+Both wrappers require `Send` on the closure and its output. This catches
+thread-bound Ruby handles at compile time. The callback still runs on the
+calling thread and can borrow native buffers for the duration of the call.
+It must never access Ruby or nest another no-GVL call.
+
+The C callback catches unwinding Rust panics and keeps the payload in the
+same process-local slot as a normal result. Ruby's interrupt checks run first.
+If they return normally in the owner, a panic raises `RuntimeError` with the
+message `native no-GVL operation panicked`. A pending Ruby exception or thread
+termination takes precedence. A body read that panics leaves the detached
+stream consumed and the response metadata available. Builds with
+`panic = "abort"` cannot catch panics.
+
 Keep process-bound resources inside the guarded closure or its result. If a
 resource must wait across an earlier no-GVL call, it needs its own guard for
 that interval. For example, a module-level request can already hold an upload
