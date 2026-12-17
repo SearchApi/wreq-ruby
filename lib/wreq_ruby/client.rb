@@ -117,17 +117,17 @@ unless defined?(Wreq)
       #   allowing the reuse of local addresses in TIME_WAIT state. Useful for
       #   reducing port exhaustion in high-throughput scenarios.
       #
-      # @param pool_idle_timeout [Integer, nil] Time in seconds before idle
-      #   connections in the pool are evicted and closed. Helps free up
-      #   resources for long-running applications.
+      # @param pool_idle_timeout [Integer, nil] Idle connection reuse timeout in
+      #   seconds. Defaults to 90 when omitted or nil.
       #
-      # @param pool_max_idle_per_host [Integer, nil] Maximum number of idle
-      #   connections to maintain per host in the connection pool. Connections
-      #   beyond this limit will be closed immediately after use.
+      # @param pool_max_idle_per_host [Integer, nil] Maximum idle connections
+      #   retained per pool key, which includes the host and connection
+      #   configuration. Defaults to unlimited; 0 disables connection reuse.
       #
-      # @param pool_max_size [Integer, nil] Total maximum size of the connection
-      #   pool across all hosts. Once reached, new requests may need to wait
-      #   for existing connections to become available.
+      # @param pool_max_size [Integer, nil] Maximum number of pool keys with
+      #   reusable connections. Defaults to unlimited when omitted, nil or 0.
+      #   A full pool evicts the least recently used entry instead of making
+      #   requests wait for a connection.
       #
       # @param http1_only [Boolean, nil] Force the client to use HTTP/1.1 only,
       #   even if HTTP/2 is available. Useful for compatibility with servers

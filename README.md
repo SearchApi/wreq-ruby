@@ -90,6 +90,7 @@ Most browser device models share identical TLS and HTTP/2 configurations, differ
   <summary>Available browser emulations</summary>
 
   Edge 149–158 provide request-header presets for Windows, macOS, Linux, Android, and iOS.
+  Their mobile User-Agent strings follow the format used by Edge 148.
   Firefox 153–160 provide Android and iPhone presets for `User-Agent` and `Accept-Language`.
   Both use the same TLS and HTTP/2 settings as the corresponding desktop Firefox preset.
   Opera 116–140 provide desktop request-header presets for Windows, macOS, and Linux.
