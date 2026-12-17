@@ -18,6 +18,7 @@ use magnus::{
 use wreq::header::{self, HeaderMap, HeaderValue};
 
 use crate::{
+    RModuleExt,
     arch::ProcessLocal,
     error::{header_value_error, type_error},
     gvl,
@@ -504,9 +505,9 @@ mod helper {
     }
 }
 
-pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
+pub fn include(gem_module: &RModule) -> Result<(), Error> {
     // SameSite enum
-    let same_site_class = gem_module.define_class("SameSite", ruby.class_object())?;
+    let same_site_class = gem_module.define_wrapped_class::<SameSite>("SameSite")?;
     SameSite::define_constants(same_site_class)?;
     same_site_class.define_method("to_s", method!(SameSite::to_s, 0))?;
     same_site_class.define_method("to_sym", method!(SameSite::to_sym, 0))?;
@@ -515,7 +516,7 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
     same_site_class.define_method("hash", method!(SameSite::hash_value, 0))?;
 
     // Cookie class
-    let cookie_class = gem_module.define_class("Cookie", ruby.class_object())?;
+    let cookie_class = gem_module.define_wrapped_class::<Cookie>("Cookie")?;
     cookie_class.define_singleton_method("new", function!(Cookie::new, -1))?;
     cookie_class.define_method("name", method!(Cookie::name, 0))?;
     cookie_class.define_method("value", method!(Cookie::value, 0))?;
@@ -534,7 +535,7 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
     cookie_class.define_method("to_s", method!(Cookie::to_s, 0))?;
 
     // Jar class
-    let jar_class = gem_module.define_class("Jar", ruby.class_object())?;
+    let jar_class = gem_module.define_wrapped_class::<Jar>("Jar")?;
     jar_class.define_singleton_method("new", function!(Jar::new, 0))?;
     jar_class.define_method("get_all", method!(Jar::get_all, 0))?;
     jar_class.define_method("add", method!(Jar::add, 2))?;

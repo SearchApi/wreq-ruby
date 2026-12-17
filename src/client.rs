@@ -12,6 +12,7 @@ use magnus::{Module, Object, RModule, Ruby, TryConvert, Value, function, method,
 use wreq::Proxy;
 
 use crate::{
+    RModuleExt,
     arch::{ProcessLocal, SUPPORTS_INTERFACE, SUPPORTS_TCP_USER_TIMEOUT},
     client::{req::execute_request, resp::Response},
     cookie::Jar,
@@ -564,8 +565,8 @@ impl Client {
     }
 }
 
-pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), magnus::Error> {
-    let client_class = gem_module.define_class("Client", ruby.class_object())?;
+pub fn include(gem_module: &RModule) -> Result<(), magnus::Error> {
+    let client_class = gem_module.define_wrapped_class::<Client>("Client")?;
     client_class.define_singleton_method("new", function!(Client::new, -1))?;
     client_class.define_method("request", method!(Client::request, -1))?;
     client_class.define_method("get", method!(Client::get, -1))?;
@@ -577,7 +578,7 @@ pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), magnus::Error> {
     client_class.define_method("trace", method!(Client::trace, -1))?;
     client_class.define_method("patch", method!(Client::patch, -1))?;
 
-    resp::include(ruby, gem_module)?;
-    body::include(ruby, gem_module)?;
+    resp::include(gem_module)?;
+    body::include(gem_module)?;
     Ok(())
 }

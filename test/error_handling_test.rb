@@ -1,4 +1,5 @@
 require "test_helper"
+require "open3"
 require "socket"
 require "timeout"
 
@@ -10,7 +11,7 @@ class ErrorHandlingTest < Minitest::Test
 
   def test_request_interruption_raises_interrupt_error
     request_thread = nil
-    with_hanging_server do |url, accepted|
+    with_hanging_server do |url, received|
       request_thread = Thread.new do
         Wreq.get(url, timeout: 60)
       rescue Interrupt, StandardError => error
@@ -18,7 +19,7 @@ class ErrorHandlingTest < Minitest::Test
       end
       request_thread.report_on_exception = false
 
-      Timeout.timeout(5) { accepted.pop }
+      Timeout.timeout(5) { received.pop }
       request_thread.wakeup
 
       assert request_thread.join(5), "Interrupted request thread should stop"
@@ -30,6 +31,59 @@ class ErrorHandlingTest < Minitest::Test
   ensure
     request_thread&.kill
     request_thread&.join(1)
+  end
+
+  def test_first_request_does_not_look_up_wrapped_classes
+    lib_dir = File.expand_path("../lib", __dir__)
+    script = File.expand_path("scripts/request_classes.rb", __dir__)
+    _stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-I", lib_dir, script)
+
+    assert status.success?, "subprocess failed with #{status.inspect}: #{stderr}"
+    refute_match(/panicked|Jump\(Fatal\)/, stderr)
+  end
+
+  def test_thread_exit_during_url_conversion_prevents_sending_the_request
+    server = TCPServer.new("127.0.0.1", 0)
+    client = Wreq::Client.new(no_proxy: true, timeout: 2)
+    # Cancel from another thread while the native method is converting its URL.
+    url = Object.new
+    url.define_singleton_method(:to_str) do
+      request_thread = Thread.current
+      Thread.new { request_thread.exit }.join
+      "http://127.0.0.1:#{server.addr[1]}/"
+    end
+
+    worker = Thread.new { client.get(url) }
+    assert worker.join(5), "Cancelled request should stop before connecting"
+    assert_nil worker.value
+    assert_equal :wait_readable, server.accept_nonblock(exception: false)
+  ensure
+    worker&.kill
+    worker&.join(1)
+    server&.close
+  end
+
+  def test_thread_exit_while_waiting_for_a_response_runs_cleanup
+    worker = nil
+    cleaned_up = false
+    with_hanging_server do |url, received|
+      client = Wreq::Client.new(no_proxy: true, timeout: 60)
+      worker = Thread.new do
+        client.get(url)
+      ensure
+        cleaned_up = true
+      end
+
+      Timeout.timeout(5) { received.pop }
+      worker.exit
+
+      assert worker.join(5), "Cancelled request should stop without waiting for the response"
+      assert_nil worker.value
+      assert cleaned_up
+    end
+  ensure
+    worker&.kill
+    worker&.join(1)
   end
 
   def test_network_error_handling
@@ -125,10 +179,11 @@ class ErrorHandlingTest < Minitest::Test
 
   def with_hanging_server
     server = TCPServer.new("127.0.0.1", 0)
-    accepted = Queue.new
+    received = Queue.new
     thread = Thread.new do
       socket = server.accept
-      accepted << true
+      socket.gets("\r\n\r\n")
+      received << true
       sleep
     rescue IOError, SystemCallError
       nil
@@ -137,7 +192,7 @@ class ErrorHandlingTest < Minitest::Test
     end
     thread.report_on_exception = false
 
-    yield "http://127.0.0.1:#{server.addr[1]}/", accepted
+    yield "http://127.0.0.1:#{server.addr[1]}/", received
   ensure
     server&.close unless server&.closed?
     thread&.kill
