@@ -44,7 +44,7 @@ interruption outside ordinary transport errors.
 | --- | --- |
 | Ruby raises its built-in `Interrupt`, including an exception supplied through `Thread#raise` | Propagate the original exception. Do not replace or wrap it. |
 | `Thread#kill`, `Thread#terminate`, or `Thread#exit` stops a thread | Let Ruby perform the fatal thread termination. The native unblock callback may request cancellation, but wreq must not translate the event into `Interrupt`. |
-| wreq's native cancellation path finishes without a pending Ruby exception | Raise `Wreq::InterruptError`. |
+| wreq's native cancellation path finishes and Ruby returns normally from its interrupt checks | Raise `Wreq::InterruptError`. |
 | A connection, timeout, protocol, or other transport operation fails | Raise the matching wreq transport error under `StandardError`. |
 
 Ruby's implementation also makes an important distinction here.
@@ -81,6 +81,22 @@ the uncalled closure or its output and propagates the original Ruby jump.
 A child skips that cleanup. If a signal handler forks and returns normally in
 the child, the native call returns `Wreq::ForkError`. This prevents the child
 from running an inherited callback or taking its result.
+
+Both wrappers require `Send` on the closure and its output. This catches
+thread-bound Ruby handles at compile time. The callback still runs on the
+calling thread and can borrow native buffers for the duration of the call.
+It must never access Ruby or nest another no-GVL call.
+
+The C callback catches unwinding Rust panics and keeps the payload in the
+same process-local slot as a normal result. A Ruby exception or thread
+termination delivered at either interrupt check takes precedence. If both
+checks return normally in the owner, a panic raises `RuntimeError` with the
+message `native no-GVL operation panicked`. For example, inside
+`Thread.handle_interrupt(Interrupt => :never)`, the caller can receive this
+`RuntimeError` while an `Interrupt` is still queued.
+
+A body read that panics leaves the detached stream consumed and the response
+metadata available. Builds with `panic = "abort"` cannot catch panics.
 
 Keep process-bound resources inside the guarded closure or its result. If a
 resource must wait across an earlier no-GVL call, it needs its own guard for
@@ -155,6 +171,8 @@ Using `exception_interrupt` as the parent when defining
   shows that `SignalException` and `StandardError` are separate branches.
 - [`Thread#raise`](https://docs.ruby-lang.org/en/4.0/Thread.html#method-i-raise)
   raises the caller-supplied exception in another thread.
+- [`Thread.handle_interrupt`](https://docs.ruby-lang.org/en/3.4/Thread.html#method-c-handle_interrupt)
+  controls when Ruby delivers asynchronous exceptions.
 - [`Thread#kill`](https://docs.ruby-lang.org/en/4.0/Thread.html#method-i-kill)
   documents asynchronous termination and its `terminate` and `exit` aliases.
 - [`rb_thread_call_without_gvl`](https://docs.ruby-lang.org/capi/en/master/d6/dfb/include_2ruby_2thread_8h.html)

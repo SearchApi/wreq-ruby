@@ -47,11 +47,12 @@ impl RuntimeHandle {
     ///
     /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
     /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized, or
-    /// `Wreq::InterruptError` for native cancellation. Ruby exceptions and
-    /// thread termination propagate through the no-GVL boundary.
+    /// `Wreq::InterruptError` for native cancellation. A panic while polling
+    /// becomes `RuntimeError`. Ruby exceptions and thread termination take precedence.
     pub(crate) fn block_on<F>(&self, ruby: &Ruby, future: F) -> Result<F::Output, magnus::Error>
     where
-        F: Future,
+        F: Future + Send,
+        F::Output: Send,
     {
         self.block_on_with(ruby, move || future)
     }
@@ -66,16 +67,18 @@ impl RuntimeHandle {
     ///
     /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
     /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized, or
-    /// `Wreq::InterruptError` for native cancellation. Ruby exceptions and
-    /// thread termination take precedence over the future's outcome.
+    /// `Wreq::InterruptError` for native cancellation. A panic during setup or
+    /// polling becomes `RuntimeError` after the GVL is reacquired. Ruby exceptions
+    /// and thread termination take precedence over the future's outcome.
     pub(crate) fn block_on_with<F, Fut>(
         &self,
         ruby: &Ruby,
         make_future: F,
     ) -> Result<Fut::Output, magnus::Error>
     where
-        F: FnOnce() -> Fut,
-        Fut: Future,
+        F: FnOnce() -> Fut + Send,
+        Fut: Future + Send,
+        Fut::Output: Send,
     {
         let runtime = self.resolve(ruby)?;
         let result = gvl::nogvl_cancellable(ruby, |flag| {
@@ -131,11 +134,12 @@ fn default_runtime(ruby: &Ruby) -> Result<&'static TokioRuntime, magnus::Error> 
 ///
 /// Returns `Wreq::ForkError` if the runtime belongs to a parent process,
 /// `Wreq::BuilderError` if the Tokio runtime cannot be initialized, or
-/// `Wreq::InterruptError` for native cancellation. Ruby exceptions and
-/// thread termination propagate through the no-GVL boundary.
+/// `Wreq::InterruptError` for native cancellation. A panic while polling
+/// becomes `RuntimeError`. Ruby exceptions and thread termination take precedence.
 pub(crate) fn block_on<F>(ruby: &Ruby, future: F) -> Result<F::Output, magnus::Error>
 where
-    F: Future + 'static,
+    F: Future + Send + 'static,
+    F::Output: Send,
 {
     RuntimeHandle::Default.block_on(ruby, future)
 }
