@@ -9,6 +9,8 @@ use magnus::{
     typed_data::Obj,
 };
 
+use crate::RModuleExt;
+
 /// Represents the body of an HTTP request.
 /// Supports text, bytes, and streaming bodies (Proc/Enumerator).
 pub enum Body {
@@ -43,8 +45,8 @@ impl From<Body> for wreq::Body {
     }
 }
 
-pub fn include(ruby: &Ruby, gem_module: &RModule) -> Result<(), Error> {
-    let sender_class = gem_module.define_class("BodySender", ruby.class_object())?;
+pub fn include(gem_module: &RModule) -> Result<(), Error> {
+    let sender_class = gem_module.define_wrapped_class::<stream::BodySender>("BodySender")?;
     sender_class.define_singleton_method("new", function!(stream::BodySender::new, -1))?;
     sender_class.define_method("push", method!(stream::BodySender::push, 1))?;
     sender_class.define_method("close", magnus::method!(stream::BodySender::close, 0))?;
