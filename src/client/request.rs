@@ -324,8 +324,8 @@ fn send_on_runtime<F, Fut>(
     make_future: F,
 ) -> Result<Response, magnus::Error>
 where
-    F: FnOnce(wreq::Client) -> Fut,
-    Fut: Future<Output = wreq::Result<wreq::Response>>,
+    F: FnOnce(wreq::Client) -> Fut + Send,
+    Fut: Future<Output = wreq::Result<wreq::Response>> + Send,
 {
     let (client, runtime, make_future) = match client {
         Some(client) => (

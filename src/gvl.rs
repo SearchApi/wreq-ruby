@@ -3,6 +3,8 @@
 use std::{
     ffi::c_void,
     future::poll_fn,
+    mem,
+    panic::{AssertUnwindSafe, catch_unwind},
     pin::pin,
     ptr::{from_ref, null_mut},
     sync::atomic::{AtomicBool, Ordering},
@@ -18,10 +20,39 @@ use tokio::sync::Notify;
 
 use crate::arch::ProcessLocal;
 
-/// Container for safely passing a closure and its result through a C callback.
-struct Args<F, R> {
-    func: Option<F>,
-    result: Option<R>,
+/// The callback takes the closure before producing an outcome, so large
+/// request captures and responses can share one stack slot across Ruby jumps.
+enum Args<F, R> {
+    Pending(Option<F>),
+    Completed(Option<std::thread::Result<R>>),
+}
+
+impl<F, R> Args<F, R> {
+    /// Empty the slot in its owner after Ruby's interrupt checks. Taking only
+    /// the active field avoids moving a large request capture with a small result.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RuntimeError` if the callback panicked or never ran.
+    fn take_result(&mut self, ruby: &Ruby) -> Result<R, Error> {
+        if let Self::Completed(outcome) = self
+            && let Some(result) = outcome.take()
+        {
+            return result.map_err(|_| {
+                Error::new(
+                    ruby.exception_runtime_error(),
+                    "native no-GVL operation panicked",
+                )
+            });
+        }
+        if let Self::Pending(work) = self {
+            drop(work.take());
+        }
+        Err(Error::new(
+            ruby.exception_runtime_error(),
+            "no-GVL callback did not run",
+        ))
+    }
 }
 
 /// Stack-allocated cancellation flag shared between a no-GVL callback and Ruby's UBF.
@@ -89,21 +120,25 @@ impl CancelFlag {
 /// # Safety
 ///
 /// `arg` must be a valid, uniquely accessible pointer to an initialized
-/// `ProcessLocal<Args<F, R>>` that remains alive until this callback returns. `func` must not
-/// call Ruby APIs or unwind across the C ABI boundary.
+/// `ProcessLocal<Args<F, R>>` that remains alive until this callback returns.
+/// The closure and its destructors must not access Ruby without the GVL.
 #[allow(unsafe_code)]
 unsafe extern "C" fn call_without_gvl<F, R>(arg: *mut c_void) -> *mut c_void
 where
-    F: FnOnce() -> R,
+    F: FnOnce() -> R + Send,
+    R: Send,
 {
     // SAFETY: `run_without_gvl` passes an initialized stack slot exclusively
     // to this callback for the duration of the synchronous native call.
     let slot = unsafe { &mut *arg.cast::<ProcessLocal<Args<F, R>>>() };
 
     if let Some(args) = slot.get_mut_if_owned()
-        && let Some(func) = args.func.take()
+        && let Args::Pending(work) = args
     {
-        args.result = Some(func());
+        // Taking the closure inside catch_unwind keeps large captures out of
+        // its temporary storage. Save the panic payload for the owning caller.
+        let outcome = catch_unwind(AssertUnwindSafe(|| work.take().map(|func| func())));
+        *args = Args::Completed(outcome.transpose());
     }
 
     null_mut()
@@ -128,16 +163,19 @@ unsafe extern "C" fn unblock_func(arg: *mut c_void) {
 
 /// Runs native work on the calling Ruby thread with the GVL released.
 ///
-/// The caller must hold the GVL. The closure must avoid Ruby APIs, nested
-/// no-GVL calls, and unwinding across the callback.
+/// The caller must hold the GVL. `Send` rejects thread-bound Ruby handles in
+/// captures and results. The closure must still avoid Ruby APIs and nested
+/// no-GVL calls. It may borrow native data for the duration of this call.
 ///
 /// # Errors
 ///
 /// Propagates Ruby exceptions and non-local jumps from either interrupt check.
 /// Returns `Wreq::ForkError` if a signal handler forks and returns in the child.
+/// An unwinding panic in native work becomes `RuntimeError` once the GVL is held.
 pub fn nogvl<F, R>(ruby: &Ruby, func: F) -> Result<R, Error>
 where
-    F: FnOnce() -> R,
+    F: FnOnce() -> R + Send,
+    R: Send,
 {
     run_without_gvl(ruby, func, None)
 }
@@ -147,10 +185,11 @@ where
 /// # Errors
 ///
 /// A Ruby exception or non-local jump takes precedence over the callback's
-/// result, including a native cancellation or a process ownership error.
+/// result, including a caught panic, cancellation or process ownership error.
 pub fn nogvl_cancellable<F, R>(ruby: &Ruby, func: F) -> Result<R, Error>
 where
-    F: FnOnce(&CancelFlag) -> R,
+    F: FnOnce(&CancelFlag) -> R + Send,
+    R: Send,
 {
     let flag = CancelFlag::new();
     run_without_gvl(ruby, || func(&flag), Some(&flag))
@@ -164,12 +203,10 @@ where
 /// take its result, or destroy either on an interrupt.
 fn run_without_gvl<F, R>(ruby: &Ruby, func: F, flag: Option<&CancelFlag>) -> Result<R, Error>
 where
-    F: FnOnce() -> R,
+    F: FnOnce() -> R + Send,
+    R: Send,
 {
-    let mut args = ProcessLocal::new(Args {
-        func: Some(func),
-        result: None,
-    });
+    let mut args = ProcessLocal::new(Args::Pending(Some(func)));
     let args_ptr = (&raw mut args).cast();
     let (unblock, flag_ptr) = match flag {
         Some(flag) => (
@@ -184,19 +221,18 @@ where
         // SAFETY: The Ruby caller holds the GVL. Only the synchronous callback
         // accesses the stack slot at `args_ptr`. Ruby unregisters the UBF
         // before checking interrupts on return, so its shared `CancelFlag`
-        // stays live for every invocation. A jump unwinds only to `protect`;
-        // `args` still owns the uncalled closure or its completed output.
+        // stays live for every invocation. On a jump to `protect`, the outer
+        // frame still owns the uncalled closure, output or panic payload.
         unsafe {
             rb_thread_call_without_gvl(Some(call_without_gvl::<F, R>), args_ptr, unblock, flag_ptr);
         }
         ruby.qnil().as_raw()
     })?;
-    args.into_inner(ruby)?.result.ok_or_else(|| {
-        Error::new(
-            ruby.exception_runtime_error(),
-            "no-GVL callback did not run",
-        )
-    })
+    let result = args.get_mut(ruby)?.take_result(ruby);
+    // Only the empty slot remains. Its Drop would check the same owner again.
+    // Ruby jumps above still leave cleanup to ProcessLocal.
+    mem::forget(args);
+    result
 }
 
 #[cfg(test)]
@@ -240,7 +276,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn run<R>(ruby: &Ruby, cancellable: bool, func: impl FnOnce() -> R) -> Result<R, Error> {
+    fn run<R: Send>(
+        ruby: &Ruby,
+        cancellable: bool,
+        func: impl FnOnce() -> R + Send,
+    ) -> Result<R, Error> {
         if cancellable {
             nogvl_cancellable(ruby, |_| func())
         } else {
@@ -249,18 +289,18 @@ pub(crate) mod tests {
     }
 
     // Queue an interrupt for the next no-GVL call without delivering it on return.
-    pub(crate) fn queue_for_next_call<F: FnOnce()>(ruby: &Ruby, wait: F) -> Result<(), Error> {
-        let mut args = ProcessLocal::new(Args::<F, ()> {
-            func: Some(wait),
-            result: None,
-        });
+    pub(crate) fn queue_for_next_call<F: FnOnce() + Send>(
+        ruby: &Ruby,
+        wait: F,
+    ) -> Result<(), Error> {
+        let mut args = ProcessLocal::new(Args::Pending(Some(wait)));
         // gvl2 may skip the callback when an unrelated interrupt is already pending.
-        while args.get(ruby)?.result.is_none() {
+        while matches!(args.get(ruby)?, Args::Pending(_)) {
             ruby.thread_check_ints()?;
             #[allow(unsafe_code)]
             // SAFETY: The calling Ruby thread holds the GVL. Only the synchronous
-            // callback borrows this initialized stack slot. The supplied work must
-            // neither call Ruby nor unwind across the callback.
+            // callback borrows this initialized stack slot. The supplied work
+            // does not call Ruby and the callback catches unwinding panics.
             unsafe {
                 rb_thread_call_without_gvl2(
                     Some(call_without_gvl::<F, ()>),
@@ -270,7 +310,7 @@ pub(crate) mod tests {
                 );
             }
         }
-        Ok(())
+        args.get_mut(ruby)?.take_result(ruby)
     }
 
     #[derive(Debug)]
@@ -349,7 +389,7 @@ pub(crate) mod tests {
         let (started, wait_for_start) = mpsc::channel();
         let (queued, wait_for_interrupt) = mpsc::channel();
         let interrupter = ruby.thread_create_from_fn(move |ruby| {
-            nogvl(ruby, || wait_for_start.recv_timeout(TIMEOUT))?
+            nogvl(ruby, move || wait_for_start.recv_timeout(TIMEOUT))?
                 .map_err(|err| Error::new(ruby.exception_runtime_error(), err.to_string()))?;
             let raised = ruby.thread_main().funcall::<_, _, Value>(
                 "raise",
@@ -391,6 +431,105 @@ pub(crate) mod tests {
             matches!(at, InterruptAt::Return)
         );
         assert_eq!(Arc::strong_count(&ran), 1);
+        Ok(())
+    }
+
+    fn check_unstarted_callback(ruby: &Ruby) {
+        let probe = Arc::new(());
+        let capture = probe.clone();
+        let mut args = Args::<_, ()>::Pending(Some(move || drop(capture)));
+        let error = args.take_result(ruby).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "RuntimeError: no-GVL callback did not run"
+        );
+        // The wrapper must be free to discard the slot without running its Drop.
+        assert_eq!(Arc::strong_count(&probe), 1);
+    }
+
+    fn check_native_panic(ruby: &Ruby, cancellable: bool) -> Result<(), Error> {
+        let probe = Arc::new(());
+        let payload = probe.clone();
+        let error =
+            run::<()>(ruby, cancellable, move || std::panic::panic_any(payload)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "RuntimeError: native no-GVL operation panicked"
+        );
+        assert_eq!(Arc::strong_count(&probe), 1);
+
+        let (interrupter, wait) = interrupt_during_wait(ruby);
+        let payload = probe.clone();
+        let error = run::<()>(ruby, cancellable, move || {
+            wait();
+            std::panic::panic_any(payload);
+        })
+        .unwrap_err();
+        let _: Value = interrupter.funcall("value", ())?;
+        assert!(error.is_kind_of(ruby.exception_interrupt()));
+        assert_eq!(error.to_string(), "interrupt native work");
+        assert_eq!(Arc::strong_count(&probe), 1);
+        Ok(())
+    }
+
+    fn check_masked_interrupt(ruby: &Ruby, cancellable: bool) -> Result<(), Error> {
+        let work = ruby.proc_from_fn(move |ruby, _, _| {
+            let (interrupter, wait) = interrupt_during_wait(ruby);
+            let result = run::<()>(ruby, cancellable, || {
+                wait();
+                panic!("panic with a masked interrupt");
+            });
+            let _: Value = interrupter.funcall("value", ())?;
+            result
+        });
+        let events: Vec<String> = magnus::eval!(
+            ruby,
+            r#"
+                events = []
+                begin
+                  Thread.handle_interrupt(Interrupt => :never) do
+                    work.call
+                  rescue RuntimeError => error
+                    events << error.message if Thread.pending_interrupt?(Interrupt)
+                  end
+                rescue Interrupt => error
+                  events << error.message
+                end
+                events
+            "#,
+            work
+        )?;
+        assert_eq!(
+            events,
+            ["native no-GVL operation panicked", "interrupt native work"]
+        );
+        Ok(())
+    }
+
+    fn check_panicking_body_read(ruby: &Ruby) -> Result<(), Error> {
+        let stream = std::iter::once_with(|| -> std::io::Result<&'static str> {
+            panic!("panic while polling the response body")
+        });
+        let body = wreq::Body::wrap_stream(futures_util::stream::iter(stream));
+        let response =
+            Response::from_stream(http::Response::new(body).into(), RuntimeHandle::Default);
+        let error = Response::bytes(ruby, &response).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "RuntimeError: native no-GVL operation panicked"
+        );
+
+        // The panicked future consumed the detached body, but the metadata and
+        // runtime must still work.
+        let unavailable: ExceptionClass = ruby.eval("Wreq::MemoryError")?;
+        assert!(
+            Response::bytes(ruby, &response)
+                .unwrap_err()
+                .is_kind_of(unavailable)
+        );
+        assert_eq!(Response::code(ruby, &response)?, 200);
+        let next = Response::from_stream(http::Response::new("ok").into(), RuntimeHandle::Default);
+        assert_eq!(Response::bytes(ruby, &next)?, "ok");
         Ok(())
     }
 
@@ -443,10 +582,14 @@ pub(crate) mod tests {
     fn ruby_events_at_native_boundaries() {
         Ruby::init(|ruby| {
             crate::init(ruby)?;
+            check_unstarted_callback(ruby);
             for cancellable in [false, true] {
+                check_native_panic(ruby, cancellable)?;
+                check_masked_interrupt(ruby, cancellable)?;
                 check_interrupt(ruby, cancellable, InterruptAt::Entry)?;
                 check_interrupt(ruby, cancellable, InterruptAt::Return)?;
             }
+            check_panicking_body_read(ruby)?;
             crate::client::response::check_repeated_close_rollback(ruby)?;
             check_interrupted_close(ruby, InterruptAt::Entry)?;
             check_interrupted_close(ruby, InterruptAt::Return)?;
