@@ -107,6 +107,32 @@ class ProxyTest < Minitest::Test
     assert_includes error.message, ":custom_http_auth"
     error = assert_raises(Wreq::BuilderError) { Wreq::Proxy.all(url, custom_http_headers: {"bad name" => "value"}) }
     assert_includes error.message, ":custom_http_headers"
+    assert_raises(Wreq::BuilderError) { Wreq::Proxy.all(url, custom_http_headers: [Object.new]) }
+    assert_raises(Wreq::BuilderError) { Wreq::Proxy.all(url, custom_http_headers: {x_route: Object.new}) }
+  end
+
+  def test_proxy_header_coercion_preserves_ruby_control_flow
+    url = "http://proxy.example:8080"
+    interrupt = Interrupt.new("stop")
+    value = Object.new
+    value.define_singleton_method(:to_str) { raise interrupt }
+    error = assert_raises(Interrupt) { Wreq::Proxy.all(url, custom_http_headers: {x_route: value}) }
+    assert_same interrupt, error
+
+    pair = Object.new
+    pair.define_singleton_method(:to_ary) { throw :skip_header, :skipped }
+    assert_equal :skipped, catch(:skip_header) { Wreq::Proxy.all(url, custom_http_headers: [pair]) }
+  end
+
+  def test_proxy_header_coercion_allows_thread_exit
+    value = Object.new
+    value.define_singleton_method(:to_str) { Thread.exit }
+    thread = Thread.new do
+      Wreq::Proxy.all("http://proxy.example:8080", custom_http_headers: {x_route: value})
+    rescue Wreq::BuilderError
+      :rescued
+    end
+    assert_nil thread.value
   end
 
   def test_request_proxy_preserves_string_coercion_and_errors

@@ -63,8 +63,9 @@ Additional learning resources include:
 
 ## Proxies
 
-Pass a URL to `proxy:` to route all requests through one proxy. Use
-`Wreq::Proxy` to select destinations, send proxy headers or exclude hosts.
+Pass a supported proxy URL to `proxy:` to route HTTP and HTTPS requests through
+one proxy. Use `Wreq::Proxy` to select destinations, send proxy headers or
+exclude hosts.
 
 ```ruby
 require "wreq"
@@ -88,6 +89,18 @@ You can also pass a rule to `client.get(url, proxy: proxy)` or
 `Wreq.get(url, proxy: proxy)`. If that rule skips a destination, the client's
 proxy settings still apply. Use `Wreq::Client.new(no_proxy: true)` with a
 per-request rule to connect directly whenever the rule does not match.
+
+Check the proxy URL scheme before sending requests. An unsupported scheme
+such as `htpt://` can be ignored even if the rule was created successfully,
+so a request may connect directly. On `1.3.2.x`, use lowercase SOCKS schemes
+such as `socks5://` and `socks5h://` to avoid the same behavior.
+
+On `1.3.2.x`, the client omits `Proxy-Authorization` and custom proxy headers
+when it forwards an `http://` request to a proxy over HTTP/2.
+If the proxy requires these headers, set `http1_only: true` on the client
+and omit `version:` on the request. A request with
+`version: Wreq::Version::HTTP_2` overrides the client setting.
+This limitation does not apply to HTTPS tunnels established with CONNECT.
 
 ## Browser Emulation
 

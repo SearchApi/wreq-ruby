@@ -299,6 +299,16 @@ mod helper {
     /// Maximum number of field-value occurrences supported by `HeaderMap`.
     const MAX_HEADER_ENTRIES: usize = 1 << 15;
 
+    /// Map ordinary coercion failures to `Wreq::BuilderError` while preserving
+    /// Ruby interrupts, thread termination and non-local jumps from callbacks.
+    fn header_coercion_error(ruby: &Ruby, err: Error, message: &str) -> Error {
+        if err.is_kind_of(ruby.exception_standard_error()) {
+            header_type_error(ruby, message)
+        } else {
+            err
+        }
+    }
+
     /// Build a header collection from a Ruby source object.
     ///
     /// Accepts another `Wreq::Headers`, a Hash, or any object whose `to_a` result
@@ -319,8 +329,9 @@ mod helper {
         let pairs: RArray = source.funcall_public("to_a", ())?;
         let headers = Headers::default();
         for pair in pairs {
-            let pair = RArray::try_convert(pair)
-                .map_err(|_| header_type_error(&ruby, "Expected each header entry to be a pair"))?;
+            let pair = RArray::try_convert(pair).map_err(|err| {
+                header_coercion_error(&ruby, err, "Expected each header entry to be a pair")
+            })?;
             if pair.len() != 2 {
                 return Err(header_type_error(
                     &ruby,
@@ -372,7 +383,7 @@ mod helper {
     fn parse_header_value(value: Value) -> Result<HeaderValue, Error> {
         let ruby = Ruby::get_with(value);
         let value = RString::try_convert(value)
-            .map_err(|_| header_type_error(&ruby, "Expected a String header value"))?;
+            .map_err(|err| header_coercion_error(&ruby, err, "Expected a String header value"))?;
         HeaderValue::from_maybe_shared(value.to_bytes())
             .map_err(|err| header_value_error(&ruby, err))
     }
