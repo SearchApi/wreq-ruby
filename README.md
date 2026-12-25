@@ -61,6 +61,47 @@ Additional learning resources include:
 - [Repository Tests](https://github.com/SearchApi/wreq-ruby/tree/main/test)
 - [Repository Examples](https://github.com/SearchApi/wreq-ruby/tree/main/examples)
 
+## Proxies
+
+Pass a supported proxy URL to `proxy:` to route HTTP and HTTPS requests through
+one proxy. Use `Wreq::Proxy` to select destinations, send proxy headers or
+exclude hosts.
+
+```ruby
+require "wreq"
+
+proxy = Wreq::Proxy.https(
+  "http://proxy.example:8080",
+  custom_http_headers: {"X-Route" => "reports"},
+  exclusion: "internal.example, 192.168.0.0/16"
+)
+
+client = Wreq::Client.new(proxy: proxy)
+client.get("https://example.com")          # Uses the HTTP proxy
+client.get("https://api.internal.example") # Connects directly
+```
+
+`.http` and `.https` select the destination scheme. Use `.all` for both.
+For proxy authentication, supply `username:` and `password:` together or set
+`custom_http_auth:` to the full `Proxy-Authorization` value.
+
+You can also pass a rule to `client.get(url, proxy: proxy)` or
+`Wreq.get(url, proxy: proxy)`. If that rule skips a destination, the client's
+proxy settings still apply. Use `Wreq::Client.new(no_proxy: true)` with a
+per-request rule to connect directly whenever the rule does not match.
+
+Check the proxy URL scheme before sending requests. An unsupported scheme
+such as `htpt://` can be ignored even if the rule was created successfully,
+so a request may connect directly. On `1.3.2.x`, use lowercase SOCKS schemes
+such as `socks5://` and `socks5h://` to avoid the same behavior.
+
+On `1.3.2.x`, the client omits `Proxy-Authorization` and custom proxy headers
+when it forwards an `http://` request to a proxy over HTTP/2.
+If the proxy requires these headers, set `http1_only: true` on the client
+and omit `version:` on the request. A request with
+`version: Wreq::Version::HTTP_2` overrides the client setting.
+This limitation does not apply to HTTPS tunnels established with CONNECT.
+
 ## Browser Emulation
 
 1. **HTTP/2 over TLS**
