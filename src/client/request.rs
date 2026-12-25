@@ -4,8 +4,7 @@ use std::{net::IpAddr, time::Duration};
 
 use ::serde::Deserialize;
 use http::header;
-use magnus::{RHash, TryConvert, typed_data::Obj, value::ReprValue};
-use wreq::Proxy;
+use magnus::{RHash, typed_data::Obj};
 
 use super::body::{Body, form::Form, json::Json};
 use crate::{
@@ -14,11 +13,11 @@ use crate::{
     cookie::Cookies,
     emulate::Emulation,
     error::wreq_error,
-    extractor::Extractor,
     gvl,
     header::{Headers, OrigHeaders},
     http::{Method, Version},
     options::{NativeOption, Options},
+    proxy::Proxy,
     rt,
 };
 
@@ -115,7 +114,6 @@ impl Request {
     /// Returns before network I/O for unknown, duplicate, unsupported,
     /// conflicting, ineffective, or invalid option values.
     pub fn new(ruby: &magnus::Ruby, hash: RHash) -> Result<Self, magnus::Error> {
-        let keyword = hash.as_value();
         let options = Options::new(ruby, hash);
         let mut builder = Self::deserialize_options(&options)?;
         options
@@ -139,9 +137,7 @@ impl Request {
         extract_native_option!(options, builder, orig_headers);
         extract_native_option!(options, builder, cookies);
         extract_native_option!(options, builder, json, present);
-        builder
-            .proxy
-            .set(Extractor::<Proxy>::try_convert(keyword)?.into_inner());
+        extract_native_option!(options, builder, proxy);
         extract_native_option!(options, builder, body);
 
         Ok(builder)
@@ -235,7 +231,7 @@ where
         );
 
         // Network options.
-        apply_option!(set_if_some, builder, request.proxy, proxy);
+        apply_option!(set_if_some_inner, builder, request.proxy, proxy);
         apply_option!(set_if_some, builder, request.local_address, local_address);
         #[cfg(any(
             target_os = "android",

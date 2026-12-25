@@ -61,6 +61,34 @@ Additional learning resources include:
 - [Repository Tests](https://github.com/SearchApi/wreq-ruby/tree/main/test)
 - [Repository Examples](https://github.com/SearchApi/wreq-ruby/tree/main/examples)
 
+## Proxies
+
+Pass a URL to `proxy:` to route all requests through one proxy. Use
+`Wreq::Proxy` to select destinations, send proxy headers or exclude hosts.
+
+```ruby
+require "wreq"
+
+proxy = Wreq::Proxy.https(
+  "http://proxy.example:8080",
+  custom_http_headers: {"X-Route" => "reports"},
+  exclusion: "internal.example, 192.168.0.0/16"
+)
+
+client = Wreq::Client.new(proxy: proxy)
+client.get("https://example.com")          # Uses the HTTP proxy
+client.get("https://api.internal.example") # Connects directly
+```
+
+`.http` and `.https` select the destination scheme. Use `.all` for both.
+For proxy authentication, supply `username:` and `password:` together or set
+`custom_http_auth:` to the full `Proxy-Authorization` value.
+
+You can also pass a rule to `client.get(url, proxy: proxy)` or
+`Wreq.get(url, proxy: proxy)`. If that rule skips a destination, the client's
+proxy settings still apply. Use `Wreq::Client.new(no_proxy: true)` with a
+per-request rule to connect directly whenever the rule does not match.
+
 ## Browser Emulation
 
 1. **HTTP/2 over TLS**
