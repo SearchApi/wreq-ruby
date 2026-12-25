@@ -56,7 +56,9 @@ impl Proxy {
     /// # Errors
     ///
     /// Returns Ruby argument or conversion errors for invalid options and
-    /// `Wreq::BuilderError` for invalid proxy URLs or header values.
+    /// `Wreq::BuilderError` for malformed proxy URLs or header values.
+    /// Invalid UTF-8 in the URL raises `Wreq::DecodingError`. Ruby interrupts
+    /// and non-local jumps during header conversion propagate unchanged.
     fn build(
         ruby: &Ruby,
         args: &[Value],

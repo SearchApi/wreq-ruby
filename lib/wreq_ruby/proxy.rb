@@ -9,6 +9,15 @@ unless defined?(Wreq)
     # If it excludes the destination or its scheme does not match, the client
     # still checks its own proxy settings, including any system defaults.
     #
+    # An unsupported proxy scheme may be ignored and allow a direct connection,
+    # even when construction succeeds. On `1.3.2.x`, use lowercase SOCKS schemes
+    # such as `socks5://`.
+    #
+    # On `1.3.2.x`, HTTP/2 forwarding of `http://` requests omits proxy
+    # authentication and custom proxy headers. Set `http1_only: true` on the
+    # client if the forward proxy requires these headers. A request with
+    # `version: Wreq::Version::HTTP_2` overrides the client setting.
+    #
     # @example Send HTTPS requests through an HTTP proxy
     #   proxy = Wreq::Proxy.https(
     #     "http://proxy.example:8080",
@@ -22,7 +31,7 @@ unless defined?(Wreq)
       # A URL passed directly to `proxy:` is shorthand for this method
       # with all options omitted.
       #
-      # @param url [String] Proxy server URL, including its scheme.
+      # @param url [String] Proxy server URL with a supported scheme.
       # @param options [Hash] Optional keywords, all defaulting to nil.
       # @option options [String, nil] :username Proxy username. Supply both
       #   username and password for Basic authentication.
@@ -39,7 +48,8 @@ unless defined?(Wreq)
       # @raise [ArgumentError] for unknown, duplicate or conflicting keywords
       #   or an incomplete username and password pair
       # @raise [TypeError] for an invalid URL or credential type
-      # @raise [Wreq::BuilderError] if wreq rejects the URL or a header is invalid
+      # @raise [Wreq::BuilderError] for a malformed URL or an invalid header
+      # @raise [Wreq::DecodingError] if the URL contains invalid UTF-8
       def self.all(url, **options)
       end
 
