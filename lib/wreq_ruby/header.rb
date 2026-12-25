@@ -9,6 +9,11 @@ unless defined?(Wreq)
     # casing or header order is required. Duplicate values are stored as
     # separate header occurrences.
     #
+    # Each header value can be a String or an object that implements `to_str`.
+    # Array elements are converted individually. If `to_str` raises a
+    # `StandardError`, header conversion raises `Wreq::BuilderError`. Exceptions
+    # outside `StandardError`, such as `Interrupt`, propagate unchanged.
+    #
     # @example Build and query headers
     #   headers = Wreq::Headers.new(
     #     "Accept" => ["application/json", "text/plain"],
@@ -30,7 +35,7 @@ unless defined?(Wreq)
       #   headers collection, or an enumerable that yields name-value pairs.
       #   Omit this argument to create an empty collection.
       # @return [Wreq::Headers]
-      # @raise [Wreq::BuilderError] if the source does not contain valid pairs
+      # @raise [Wreq::BuilderError] if a pair is invalid or a value's `to_str` raises a `StandardError`
       # @example
       #   Wreq::Headers.new
       #   Wreq::Headers.new("Accept" => "application/json")
@@ -77,7 +82,7 @@ unless defined?(Wreq)
       # empty Array removes the header.
       #
       # @param name [String, Symbol] Header name
-      # @param value [String, Array<String>] Header value or values
+      # @param value [#to_str, Array<#to_str>] Header value or values
       # @return [void]
       # @raise [Wreq::BuilderError] if a name or value is invalid
       # @example
@@ -88,8 +93,8 @@ unless defined?(Wreq)
       # Set one or more values and return the assigned value.
       #
       # @param name [String, Symbol] Header name
-      # @param value [String, Array<String>] Header value or values
-      # @return [String, Array<String>] The assigned value
+      # @param value [#to_str, Array<#to_str>] Header value or values
+      # @return [#to_str, Array<#to_str>] The assigned value
       # @example
       #   headers[:content_type] = "application/json"
       def []=(name, value)
@@ -98,7 +103,7 @@ unless defined?(Wreq)
       # Append one or more values without replacing existing occurrences.
       #
       # @param name [String, Symbol] Header name
-      # @param value [String, Array<String>] Header value or values
+      # @param value [#to_str, Array<#to_str>] Header value or values
       # @return [void]
       # @raise [Wreq::BuilderError] if a name or value is invalid
       # @example

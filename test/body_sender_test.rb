@@ -90,6 +90,77 @@ class BodySenderTest < Minitest::Test
     end
   end
 
+  def test_to_str_takes_precedence_without_consuming_the_receiver
+    sender = Wreq::BodySender.new(1)
+    sender.push("queued body")
+    sender.close
+    sender.define_singleton_method(:to_str) { "string body" }
+
+    with_request_body_server do |url, request_thread|
+      Wreq.post(url, body: sender)
+      assert_equal "string body", request_thread.value
+    end
+
+    sender.singleton_class.remove_method(:to_str)
+    with_request_body_server do |url, request_thread|
+      Wreq.post(url, body: sender)
+      assert_equal "queued body", request_thread.value
+    end
+  end
+
+  def test_interrupt_from_sender_to_str_propagates_before_sending
+    sender = Wreq::BodySender.new
+    sender.close
+    interrupt = Interrupt.new("stop converting body")
+    sender.define_singleton_method(:to_str) { raise interrupt }
+
+    raised = assert_raises(Interrupt) { Wreq.post("invalid URL", body: sender) }
+    assert_same interrupt, raised
+  end
+
+  def test_raw_body_preserves_to_str_exception
+    assert_preserves_to_str_exception(Object.new)
+  end
+
+  def test_sender_preserves_to_str_exception_and_queued_body
+    sender = Wreq::BodySender.new(1)
+    sender.push("queued body")
+    sender.close
+    assert_preserves_to_str_exception(sender)
+
+    sender.singleton_class.remove_method(:to_str)
+    with_request_body_server do |url, request_thread|
+      Wreq.post(url, body: sender)
+      assert_equal "queued body", request_thread.value
+    end
+  end
+
+  def test_invalid_raw_body_conversion_names_the_option
+    wrong_type = Object.new
+    wrong_type.define_singleton_method(:to_str) { 1 }
+
+    [Object.new, wrong_type].each do |body|
+      error = assert_raises(TypeError) { Wreq.post("http://127.0.0.1:1/", body: body) }
+      assert_includes error.message, ":body"
+    end
+  end
+
+  def test_positional_hash_does_not_send_request_or_consume_sender
+    sender = Wreq::BodySender.new(1)
+    sender.push("queued")
+    sender.close
+    options = {body: sender}
+
+    with_request_body_server do |url, request_thread|
+      client = Wreq::Client.new
+      assert_raises(ArgumentError) { client.post(url, options) }
+
+      response = client.request(Wreq::Method::POST, url, **options)
+      assert_equal 200, response.code
+      assert_equal "queued", request_thread.value
+    end
+  end
+
   def test_valid_capacity_keeps_backpressure_until_request_drains
     sender = Wreq::BodySender.new(1)
     sender.push("first-")
@@ -153,6 +224,22 @@ class BodySenderTest < Minitest::Test
   end
 
   private
+
+  def assert_preserves_to_str_exception(body)
+    initializations = 0
+    error_class = Class.new(TypeError) do
+      define_method(:initialize) do |message|
+        initializations += 1
+        super(message)
+      end
+    end
+    original = error_class.new("body conversion failed")
+    body.define_singleton_method(:to_str) { raise original }
+
+    raised = assert_raises(error_class) { Wreq.post("http://127.0.0.1:1/", body: body) }
+    assert_equal 1, initializations
+    assert_same original, raised
+  end
 
   def wait_until(timeout: 2)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
