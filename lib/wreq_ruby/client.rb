@@ -162,11 +162,13 @@ unless defined?(Wreq)
       # @param additional_ca_pem [String, nil] PEM content containing CAs to
       #   trust alongside the same roots as `additional_ca_file`.
       #
-      # @param no_proxy [Boolean, nil] Disable use of any configured proxy
-      #   for this client, even if proxy settings are detected from the
-      #   environment.
+      # @param no_proxy [Boolean, nil] Set to true to ignore system proxies.
+      #   Conflicts with a non-nil client `proxy:`. Individual requests can
+      #   still supply a proxy.
       #
-      # @param proxy [String, nil] Proxy server URI to use for all requests.
+      # @param proxy [Wreq::Proxy, String, nil] Client proxy rule. A URL
+      #   applies to all destinations. Omit or pass nil for system defaults.
+      #   An explicit rule replaces those defaults even when it skips a host.
       #   Supports HTTP, HTTPS, and SOCKS5 proxies. Format: "protocol://host:port"
       #   Example: "http://proxy.example.com:8080"
       # @param local_address [String, nil] Bind the client's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable.
@@ -307,7 +309,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
@@ -343,7 +345,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
@@ -377,7 +379,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
@@ -411,7 +413,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
@@ -445,7 +447,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
@@ -479,7 +481,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
@@ -513,7 +515,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
@@ -547,7 +549,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
@@ -581,7 +583,7 @@ unless defined?(Wreq)
       # @param zstd [Boolean, nil] Enable Zstandard compression
       # @param timeout [Integer, nil] Total request timeout (seconds)
       # @param read_timeout [Integer, nil] Timeout for headers or each body chunk (seconds)
-      # @param proxy [String, nil] Proxy server URI
+      # @param proxy [Wreq::Proxy, String, nil] Request rule or URL. A nil or unmatched rule falls back to client settings.
       # @param local_address [String, nil] Bind the request's local source IP address (IPv4/IPv6). Useful on multi-homed hosts to originate connections from a specific address or enforce source routing. Examples: "192.168.1.10", "10.0.0.5", "2001:db8::1". The address must exist on the host and be routable or the connection may fail.
       # @param interface [String, nil] Bind to an interface on supported platforms; unsupported platforms raise ArgumentError.
       # @param emulation [Wreq::Emulation, nil] Device/OS emulation for this request
