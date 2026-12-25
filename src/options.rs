@@ -221,6 +221,24 @@ impl<'options, 'ruby> Validator<'options, 'ruby> {
         })
     }
 
+    /// Require both options to be supplied together or both to be absent.
+    pub(crate) fn require_pair(
+        self,
+        (first, has_first): (&str, bool),
+        (second, has_second): (&str, bool),
+    ) -> Self {
+        self.check(|state| {
+            if has_first == has_second {
+                Ok(())
+            } else {
+                Err(argument_error(
+                    state.ruby,
+                    format!("supply :{first} and :{second} together"),
+                ))
+            }
+        })
+    }
+
     /// Reject a group when more than one option has an effective value.
     pub(crate) fn reject_conflicts<const N: usize>(self, options: [(&str, bool); N]) -> Self {
         self.check(|state| {

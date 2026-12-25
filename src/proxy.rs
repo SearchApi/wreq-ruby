@@ -1,15 +1,15 @@
 //! Reusable proxy rules for clients and individual requests.
 
+use ::serde::Deserialize;
 use bytes::Bytes;
 use magnus::{
     Error, Object, RHash, RModule, Ruby, TryConvert, TypedData, Value, function,
     scan_args::scan_args, value::ReprValue,
 };
-use serde::Deserialize;
 
 use crate::{
     RModuleExt,
-    error::{argument_error, wreq_error},
+    error::wreq_error,
     header::{HeaderValue, Headers},
     options::{NativeOption, Options},
 };
@@ -31,19 +31,76 @@ struct Builder {
     exclusion: Option<String>,
 }
 
+// ===== impl Builder =====
+
+impl Builder {
+    /// Validate proxy credentials before converting the Ruby header values.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ArgumentError` for unknown or duplicate options, incomplete
+    /// credentials or conflicting authentication methods. Ordinary conversion
+    /// errors retain their Ruby class and include the option name.
+    fn from_options(options: &Options<'_>) -> Result<Self, Error> {
+        let mut builder = options.validate_keys::<Self>()?.deserialize::<Self>()?;
+
+        options
+            .validator()
+            .require_pair(
+                (stringify!(username), builder.username.is_some()),
+                (stringify!(password), builder.password.is_some()),
+            )
+            .reject_conflicts([
+                (stringify!(username), builder.username.is_some()),
+                (
+                    stringify!(custom_http_auth),
+                    options.is_non_nil(stringify!(custom_http_auth)),
+                ),
+            ])
+            .finish()?;
+
+        extract_native_option!(options, builder, custom_http_auth);
+        extract_native_option!(options, builder, custom_http_headers);
+        Ok(builder)
+    }
+}
+
+// ===== impl Proxy =====
+
 impl Proxy {
+    /// Match both HTTP and HTTPS destinations.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors from [`Self::build`].
     fn all(ruby: &Ruby, args: &[Value]) -> Result<Self, Error> {
         Self::build(ruby, args, wreq::Proxy::all)
     }
 
+    /// Match HTTP destinations only.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors from [`Self::build`].
     fn http(ruby: &Ruby, args: &[Value]) -> Result<Self, Error> {
         Self::build(ruby, args, wreq::Proxy::http)
     }
 
+    /// Match HTTPS destinations only.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors from [`Self::build`].
     fn https(ruby: &Ruby, args: &[Value]) -> Result<Self, Error> {
         Self::build(ruby, args, wreq::Proxy::https)
     }
 
+    /// Connect through a Unix domain socket.
+    ///
+    /// # Errors
+    ///
+    /// Magnus converts the Ruby path before this call. Proxy construction
+    /// failures are mapped to Ruby exceptions by [`wreq_error`].
     #[cfg(unix)]
     fn unix(ruby: &Ruby, path: std::path::PathBuf) -> Result<Self, Error> {
         wreq::Proxy::unix(path)
@@ -66,27 +123,7 @@ impl Proxy {
     ) -> Result<Self, Error> {
         let args = scan_args::<(Bytes,), (), (), (), RHash, ()>(args)?;
         let (url,) = args.required;
-        let options = Options::new(ruby, args.keywords);
-        let mut builder = options
-            .validate_keys::<Builder>()?
-            .deserialize::<Builder>()?;
-
-        if builder.username.is_some() != builder.password.is_some() {
-            return Err(argument_error(
-                ruby,
-                "supply :username and :password together",
-            ));
-        }
-        options
-            .validator()
-            .reject_conflicts([
-                ("username", builder.username.is_some()),
-                ("custom_http_auth", options.is_non_nil("custom_http_auth")),
-            ])
-            .finish()?;
-
-        extract_native_option!(options, builder, custom_http_auth);
-        extract_native_option!(options, builder, custom_http_headers);
+        let mut builder = Builder::from_options(&Options::new(ruby, args.keywords))?;
 
         let mut proxy = constructor(url.into()).map_err(|error| wreq_error(ruby, error))?;
         if let (Some(username), Some(password)) = (builder.username, builder.password) {
@@ -124,6 +161,11 @@ impl TryConvert for Proxy {
     }
 }
 
+/// Register `Wreq::Proxy` and its constructors with Ruby.
+///
+/// # Errors
+///
+/// Returns the Ruby exception if class or method registration fails.
 pub fn include(gem_module: &RModule) -> Result<(), Error> {
     let proxy = gem_module.define_wrapped_class::<Proxy>("Proxy")?;
     proxy.define_singleton_method("all", function!(Proxy::all, -1))?;
