@@ -78,3 +78,6 @@ http2 = { git = "https://github.com/0x676e67/http2", branch = "master" }
 netty = { git = "https://github.com/0x676e67/netty", branch = "main" }
 wreq = { git = "https://github.com/0x676e67/wreq", branch = "main" }
 wreq-util = { path = "crates/wreq-util" }
+
+# Drop this patch once [rb-sys#818](https://github.com/oxidize-rb/rb-sys/pull/818) ships.
+rb-sys = { git = "https://github.com/oxidize-rb/rb-sys", rev = "3a7a288523ea52b3f1c39127d4fb32ef264ef5d6" }

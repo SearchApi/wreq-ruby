@@ -909,8 +909,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "rb-sys"
 version = "0.9.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02faf625bb10ba893e3ae620f19c9fb1b5f8fcae0fe4eb86bb3f2230fad75edb"
+source = "git+https://github.com/oxidize-rb/rb-sys?rev=3a7a288523ea52b3f1c39127d4fb32ef264ef5d6#3a7a288523ea52b3f1c39127d4fb32ef264ef5d6"
 dependencies = [
  "rb-sys-build",
 ]
@@ -918,8 +917,7 @@ dependencies = [
 [[package]]
 name = "rb-sys-build"
 version = "0.9.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05be6f9c86fe5482808162826f6c047d093b3670582296c770de1d94f8066694"
+source = "git+https://github.com/oxidize-rb/rb-sys?rev=3a7a288523ea52b3f1c39127d4fb32ef264ef5d6#3a7a288523ea52b3f1c39127d4fb32ef264ef5d6"
 dependencies = [
  "bindgen 0.72.1",
  "lazy_static",
