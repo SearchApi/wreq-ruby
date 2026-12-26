@@ -83,3 +83,6 @@ btls-sys = { git = "https://github.com/0x676e67/btls", rev = "bfa08724cc51908c06
 tokio-btls = { git = "https://github.com/0x676e67/btls", rev = "bfa08724cc51908c0697129ae73951361ec1a662" }
 wreq = { git = "https://github.com/0x676e67/wreq", rev = "8e0bd51d60db530a1db9c665c3ad3eae5db91189" }
 wreq-util = { path = "crates/wreq-util" }
+
+# Drop this patch once [rb-sys#818](https://github.com/oxidize-rb/rb-sys/pull/818) ships.
+rb-sys = { git = "https://github.com/oxidize-rb/rb-sys", rev = "3a7a288523ea52b3f1c39127d4fb32ef264ef5d6" }
