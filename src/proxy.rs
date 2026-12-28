@@ -41,9 +41,8 @@ impl Builder {
     /// Returns `ArgumentError` for unknown or duplicate options, incomplete
     /// credentials or conflicting authentication methods. Ordinary conversion
     /// errors retain their Ruby class and include the option name.
-    fn from_options(options: &Options<'_>) -> Result<Self, Error> {
+    fn from_options(options: Options<'_>) -> Result<Self, Error> {
         let mut builder = options.validate_keys::<Self>()?.deserialize::<Self>()?;
-
         options
             .validator()
             .require_pair(
@@ -119,13 +118,13 @@ impl Proxy {
     fn build(
         ruby: &Ruby,
         args: &[Value],
-        constructor: fn(Vec<u8>) -> wreq::Result<wreq::Proxy>,
+        make_proxy: fn(Vec<u8>) -> wreq::Result<wreq::Proxy>,
     ) -> Result<Self, Error> {
         let args = scan_args::<(Bytes,), (), (), (), RHash, ()>(args)?;
         let (url,) = args.required;
-        let mut builder = Builder::from_options(&Options::new(ruby, args.keywords))?;
+        let mut builder = Builder::from_options(Options::new(ruby, args.keywords))?;
 
-        let mut proxy = constructor(url.into()).map_err(|error| wreq_error(ruby, error))?;
+        let mut proxy = make_proxy(url.into()).map_err(|error| wreq_error(ruby, error))?;
         if let (Some(username), Some(password)) = (builder.username, builder.password) {
             proxy = proxy.basic_auth(&username, &password);
         }
