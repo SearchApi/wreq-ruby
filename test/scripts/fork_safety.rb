@@ -112,7 +112,8 @@ abort "guard checks child failed with #{guard_status.inspect}" unless guard_stat
 # The hash is now the only strong reference to the inherited native objects.
 GC.start(full_mark: true, immediate_sweep: true)
 gc_pid = fork do
-  inherited_objects = nil
+  # Drop the references even if the VM keeps the hash alive on the stack.
+  inherited_objects.clear
   3.times { GC.start(full_mark: true, immediate_sweep: true) }
   alive = inherited_weak_refs.each_index.select do |index|
     inherited_weak_refs[index].weakref_alive?
