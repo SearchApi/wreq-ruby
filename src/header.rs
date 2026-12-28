@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue};
+use http::HeaderMap;
 use magnus::{
     Error, RArray, RModule, RString, Ruby, TryConvert, Value, function, method,
     prelude::*,
@@ -29,8 +29,8 @@ use self::helper::{
     ensure_header_count, from_source, header_count_error, parse_header_name, parse_header_values,
 };
 
-/// A validated User-Agent header value accepted from Ruby.
-pub struct UserAgent(pub HeaderValue);
+/// A single validated header value supplied as a Ruby option.
+pub struct HeaderValue(pub http::HeaderValue);
 
 /// Mutable HTTP headers exposed as `Wreq::Headers`.
 ///
@@ -43,13 +43,12 @@ pub struct Headers(pub RefCell<HeaderMap>);
 /// Header casing and order supplied through the `orig_headers` request option.
 pub struct OrigHeaders(pub OrigHeaderMap);
 
-// ===== impl UserAgent =====
+// ===== impl HeaderValue =====
 
-impl TryConvert for UserAgent {
+impl TryConvert for HeaderValue {
     fn try_convert(value: Value) -> Result<Self, Error> {
         let ruby = Ruby::get_with(value);
-        let s = RString::try_convert(value)?;
-        HeaderValue::from_maybe_shared(s.to_bytes())
+        http::HeaderValue::from_maybe_shared(Bytes::try_convert(value)?)
             .map(Self)
             .map_err(|err| header_value_error(&ruby, err))
     }
@@ -300,6 +299,16 @@ mod helper {
     /// Maximum number of field-value occurrences supported by `HeaderMap`.
     const MAX_HEADER_ENTRIES: usize = 1 << 15;
 
+    /// Map ordinary coercion failures to `Wreq::BuilderError` while preserving
+    /// Ruby interrupts, thread termination and non-local jumps from callbacks.
+    fn header_coercion_error(ruby: &Ruby, err: Error, message: &str) -> Error {
+        if err.is_kind_of(ruby.exception_standard_error()) {
+            header_type_error(ruby, message)
+        } else {
+            err
+        }
+    }
+
     /// Build a header collection from a Ruby source object.
     ///
     /// Accepts another `Wreq::Headers`, a Hash, or any object whose `to_a` result
@@ -320,8 +329,9 @@ mod helper {
         let pairs: RArray = source.funcall_public("to_a", ())?;
         let headers = Headers::default();
         for pair in pairs {
-            let pair = RArray::try_convert(pair)
-                .map_err(|_| header_type_error(&ruby, "Expected each header entry to be a pair"))?;
+            let pair = RArray::try_convert(pair).map_err(|err| {
+                header_coercion_error(&ruby, err, "Expected each header entry to be a pair")
+            })?;
             if pair.len() != 2 {
                 return Err(header_type_error(
                     &ruby,
@@ -373,7 +383,7 @@ mod helper {
     fn parse_header_value(value: Value) -> Result<HeaderValue, Error> {
         let ruby = Ruby::get_with(value);
         let value = RString::try_convert(value)
-            .map_err(|_| header_type_error(&ruby, "Expected a String header value"))?;
+            .map_err(|err| header_coercion_error(&ruby, err, "Expected a String header value"))?;
         HeaderValue::from_maybe_shared(value.to_bytes())
             .map_err(|err| header_value_error(&ruby, err))
     }

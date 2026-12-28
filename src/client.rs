@@ -8,8 +8,7 @@ pub mod response;
 use std::{net::IpAddr, path::PathBuf, time::Duration};
 
 use ::serde::Deserialize;
-use magnus::{Module, Object, RModule, Ruby, TryConvert, Value, function, method, typed_data::Obj};
-use wreq::Proxy;
+use magnus::{Module, Object, RModule, Ruby, Value, function, method, typed_data::Obj};
 
 use crate::{
     RModuleExt,
@@ -18,11 +17,11 @@ use crate::{
     cookie::Jar,
     emulate::Emulation,
     error::wreq_error,
-    extractor::Extractor,
     gvl,
-    header::{Headers, OrigHeaders, UserAgent},
+    header::{HeaderValue, Headers, OrigHeaders},
     http::Method,
     options::{NativeOption, Options},
+    proxy::Proxy,
 };
 
 /// A builder for `Client`.
@@ -33,7 +32,7 @@ struct Builder {
     emulation: NativeOption<Emulation>,
     /// The user agent to use for the client.
     #[serde(default)]
-    user_agent: NativeOption<UserAgent>,
+    user_agent: NativeOption<HeaderValue>,
     /// The headers to use for the client.
     #[serde(default)]
     headers: NativeOption<Headers>,
@@ -204,9 +203,7 @@ impl Builder {
         extract_native_option!(options, builder, headers);
         extract_native_option!(options, builder, orig_headers);
         extract_native_option!(options, builder, cookie_provider);
-        builder
-            .proxy
-            .set(Extractor::<Proxy>::try_convert(options.as_value())?.into_inner());
+        extract_native_option!(options, builder, proxy);
 
         Ok(builder)
     }
@@ -394,7 +391,7 @@ impl Client {
             }
 
             // Network options.
-            apply_option!(set_if_some, builder, params.proxy, proxy);
+            apply_option!(set_if_some_inner, builder, params.proxy, proxy);
             apply_option!(set_if_true, builder, params.no_proxy, no_proxy, false);
             apply_option!(set_if_some, builder, params.local_address, local_address);
             #[cfg(any(
