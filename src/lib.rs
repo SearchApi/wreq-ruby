@@ -8,11 +8,11 @@ mod client;
 mod cookie;
 mod emulate;
 mod error;
-mod extractor;
 mod gvl;
 mod header;
 mod http;
 mod options;
+mod proxy;
 mod rt;
 mod tls;
 
@@ -136,6 +136,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     gem_module.define_module_function("patch", magnus::function!(patch, -1))?;
     http::include(&gem_module)?;
     header::include(ruby, &gem_module)?;
+    proxy::include(&gem_module)?;
     cookie::include(&gem_module)?;
     tls::include(&gem_module)?;
     client::include(&gem_module)?;

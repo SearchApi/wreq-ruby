@@ -101,11 +101,6 @@ impl<'ruby> Options<'ruby> {
         Self { ruby, hash }
     }
 
-    /// Return the original Ruby Hash as a generic value.
-    pub(crate) fn as_value(&self) -> Value {
-        self.hash.as_value()
-    }
-
     /// Validate option keys without reading values, then borrow the options for chaining.
     ///
     /// # Errors
@@ -226,6 +221,24 @@ impl<'options, 'ruby> Validator<'options, 'ruby> {
         })
     }
 
+    /// Require both options to be supplied together or both to be absent.
+    pub(crate) fn require_pair(
+        self,
+        (first, has_first): (&str, bool),
+        (second, has_second): (&str, bool),
+    ) -> Self {
+        self.check(|state| {
+            if has_first == has_second {
+                Ok(())
+            } else {
+                Err(argument_error(
+                    state.ruby,
+                    format!("supply :{first} and :{second} together"),
+                ))
+            }
+        })
+    }
+
     /// Reject a group when more than one option has an effective value.
     pub(crate) fn reject_conflicts<const N: usize>(self, options: [(&str, bool); N]) -> Self {
         self.check(|state| {
@@ -282,6 +295,6 @@ impl<'options, 'ruby> Validator<'options, 'ruby> {
 ///
 /// The Serde schema rejects a hash containing both forms as a duplicate before
 /// native values are converted.
-pub(crate) fn get(ruby: &Ruby, hash: RHash, name: &str) -> Option<Value> {
+fn get(ruby: &Ruby, hash: RHash, name: &str) -> Option<Value> {
     hash.get(ruby.to_symbol(name)).or_else(|| hash.get(name))
 }

@@ -75,11 +75,15 @@ end
 # ==============================================================================
 puts "\n--- Example 4: HTTP Proxy with Authentication ---"
 begin
-  # Format: http://username:password@host:port
-  client = Wreq::Client.new(
-    user_agent: "WreqClient/1.0",
-    proxy: "http://user:pass@127.0.0.1:6152"
+  # Route HTTPS destinations through an HTTP proxy. Send X-Route on CONNECT.
+  proxy = Wreq::Proxy.https(
+    "http://127.0.0.1:6152",
+    username: "user",
+    password: "pass",
+    custom_http_headers: {"X-Route" => "reports"},
+    exclusion: "localhost, 127.0.0.0/8"
   )
+  client = Wreq::Client.new(user_agent: "WreqClient/1.0", proxy: proxy)
   puts "✅ Client with authenticated HTTP proxy created"
 
   response = client.get("https://httpbin.io/ip")
